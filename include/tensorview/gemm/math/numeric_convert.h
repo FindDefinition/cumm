@@ -309,6 +309,56 @@ struct NumericConverter<int8_t, float, FloatRoundStyle::round_toward_zero> {
   }
 };
 
+// Host-pass f16 to int8 conversions, with the results of the device pass
+// and of cvt.{rni,rzi}.sat.s8.f32: NaN gives 0, values saturate to
+// [-128, 127], ties round to even.
+template <FloatRoundStyle Round>
+struct HostFloatToInt8Saturate {
+  static int8_t convert(float s) {
+    if (std::isnan(s)) {
+      return 0;
+    }
+    s = std::fmin(std::fmax(s, -128.0f), 127.0f);
+    float t = std::trunc(s);
+    float d = std::fabs(s - t);
+    if (Round == FloatRoundStyle::round_to_nearest &&
+        (d > 0.5f || (d == 0.5f && std::fmod(t, 2.0f) != 0.0f))) {
+      t += std::copysign(1.0f, s);
+    }
+    return static_cast<int8_t>(t);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, half_t, FloatRoundStyle::round_to_nearest> {
+  using result_type = int8_t;
+  using source_type = half_t;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_to_nearest;
+
+  static result_type convert(source_type const & s) {
+    return HostFloatToInt8Saturate<round_style>::convert(float(s));
+  }
+
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, half_t, FloatRoundStyle::round_toward_zero> {
+  using result_type = int8_t;
+  using source_type = half_t;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_toward_zero;
+
+  static result_type convert(source_type const & s) {
+    return HostFloatToInt8Saturate<round_style>::convert(float(s));
+  }
+
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
 #endif
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
