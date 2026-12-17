@@ -18,6 +18,10 @@
 // https://github.com/NVIDIA/TensorRT/blob/96e23978cd6e4a8fe869696d3d8ec2b47120629b/plugin/common/cudaDriverWrapper.h
 #pragma once
 
+#if defined(__HIP_PLATFORM_AMD__)
+#include <tensorview/hip/driver.h>
+#else
+
 #define CUDA_LIB_NAME "cuda"
 
 #if defined(_WIN32)
@@ -195,3 +199,5 @@ private:
 };
 
 } // namespace tv
+
+#endif

@@ -22,7 +22,7 @@
 #include "const_ops.h"
 
 #ifdef TV_PARALLEL_RTC
-#include "nvrtc_std.h"
+#include "rtc_std.h"
 #else
 #include <array>
 #include <cassert>
@@ -552,7 +552,7 @@ array_or_scalar(threadgroup const array<T, N, Align> &arr, int i) {
 
 #endif
 
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 template <typename T, size_t N>
 TV_HOST_DEVICE_INLINE constexpr const TV_METAL_THREAD T &
 array_or_scalar(const TV_METAL_THREAD std::array<T, N> &arr, int i) {
@@ -687,7 +687,7 @@ template <typename T> struct get_array_extent {
   static constexpr TV_METAL_CONSTANT int value = -1;
 };
 
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 // std::array don't support nvrtc.
 template <typename T, size_t N> struct get_array_extent<std::array<T, N>> {
   static constexpr TV_METAL_CONSTANT int value = N;
@@ -856,7 +856,7 @@ template <typename T, size_t N> struct nested_array_type<T, N> {
 template <typename T, size_t... Ns>
 using array_nd = typename detail::nested_array_type<T, Ns...>::type;
 
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 // std::array don't support nvrtc.
 namespace detail {
 

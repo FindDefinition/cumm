@@ -81,7 +81,7 @@ __device__ DataPair<T1, T2> atomicArgMin(DataPair<T1, T2> *addr, T1 first,
 template <typename T> __device__ T atomicAggInc(T *ctr) {
   namespace cg = cooperative_groups;
   auto g = cg::coalesced_threads();
-  T warp_res;
+  T warp_res = T(0);
   if (g.thread_rank() == 0)
     warp_res = atomicAdd(ctr, T(g.size()));
   return g.shfl(warp_res, 0) + g.thread_rank();

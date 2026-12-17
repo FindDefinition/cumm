@@ -346,7 +346,7 @@ public:
       return reinterpret_cast<std::uintptr_t>(stream_cuda);
     };
     stream_mgr.deleter = [](std::uintptr_t ptr_int) {
-      cudaStreamDestroy(reinterpret_cast<cudaStream_t>(ptr_int));
+      (void)cudaStreamDestroy(reinterpret_cast<cudaStream_t>(ptr_int));
     };
     ctx_mgrs_[ContextType::kCudaStream] = stream_mgr;
 #endif

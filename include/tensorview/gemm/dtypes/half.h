@@ -53,8 +53,8 @@
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
-#ifdef __CUDACC__
-#if (__CUDACC_VER_MAJOR__ >= 10)
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#if (__CUDACC_VER_MAJOR__ >= 10) || defined(__HIPCC__)
 #include <cuda_fp16.h>
 #endif
 #endif
@@ -768,7 +768,7 @@ template <> struct TypeToDtype<half_t> {
   static constexpr DType dtype = float16;
 };
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__HIPCC__)
 template <>
 struct equivalent_data_type<half_t> {
   using type = __half;

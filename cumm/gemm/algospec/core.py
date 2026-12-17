@@ -25,6 +25,9 @@ class GemmAlgo(enum.Enum):
     Volta = "Volta"
     Turing = "Turing"
     Ampere = "Ampere"
+    # AMD matrix instructions, HIP builds only
+    AmdMfma = "AmdMfma"
+    AmdWmma = "AmdWmma"
 
 
 _GEMM_MIN_ARCH_TO_ALGO: List[Tuple[Tuple[int, int], List[str]]] = [
@@ -33,6 +36,9 @@ _GEMM_MIN_ARCH_TO_ALGO: List[Tuple[Tuple[int, int], List[str]]] = [
     ((7, 0), [GemmAlgo.Volta.value]),
     ((7, 5), [GemmAlgo.Turing.value]),
     ((8, 0), [GemmAlgo.Ampere.value]),
+    # never satisfied by a compute capability: on HIP, use
+    # get_available_algo_str_from_gfx.
+    ((1000, 0), [GemmAlgo.AmdMfma.value, GemmAlgo.AmdWmma.value]),
 ]
 
 _GEMM_ALGO_TO_MIN_ARCH: Dict[str, Tuple[int, int]] = {}
@@ -56,6 +62,39 @@ def get_available_algo_str_from_arch(arch: Tuple[int, int]):
         arch_cur, algos = _GEMM_MIN_ARCH_TO_ALGO[i]
         if arch >= arch_cur:
             res.extend(algos)
+    return res
+
+
+_AMD_MFMA_GFX = ("gfx90a", "gfx942", "gfx950")
+# targets with fp16/bf16 WMMA instructions: the gfx11 and gfx12 16x16x16
+# forms, and gfx1250's 16x16x32 form, whose operands have the gfx12 layout.
+# gfx1250 defines __GFX12__ but lacks the 16x16x16 forms.
+AMD_WMMA_GFX11 = ("gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150",
+                  "gfx1151", "gfx1152", "gfx1153")
+AMD_WMMA_GFX12 = ("gfx1200", "gfx1201")
+AMD_WMMA_GFX1250 = ("gfx1250", "gfx1250-strict")
+
+
+def amd_target_guard(targets) -> str:
+    """preprocessor condition that holds in the device pass of any of the
+    gfx targets."""
+    return " || ".join(f"defined(__{t.replace('-', '_')}__)" for t in targets)
+
+
+def get_available_algo_str_from_gfx(gfx_arch: str) -> List[str]:
+    """kernel families a HIP device can run, by gfx target
+    ("gfx942" or "gfx942:sramecc+:xnack-"). HIP's major/minor numbers
+    collide across targets, so selection on HIP must use this instead of
+    get_available_algo_str_from_arch.
+    """
+    gfx = gfx_arch.split(":")[0]
+    res: List[str] = []
+    if gfx in _AMD_MFMA_GFX:
+        res.append(GemmAlgo.AmdMfma.value)
+    elif gfx in AMD_WMMA_GFX11 + AMD_WMMA_GFX12 + AMD_WMMA_GFX1250:
+        res.append(GemmAlgo.AmdWmma.value)
+    res.extend([GemmAlgo.SimtDP4A.value, GemmAlgo.SimtDP2A.value,
+                GemmAlgo.Simt.value])
     return res
 
 

@@ -794,6 +794,13 @@ def get_compute_capability(index: int = -1):
     return tensorview_bind.get_compute_capability(index)
 
 
+def get_device_arch(index: int = -1) -> str:
+    """target name of a device: "gfx942:sramecc+:xnack-" on HIP, "sm_80"
+    on CUDA, "" in a CPU-only build.
+    """
+    return tensorview_bind.get_device_arch(index)
+
+
 def is_cpu_only():
     return tensorview_bind.is_cpu_only()
 

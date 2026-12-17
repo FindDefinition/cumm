@@ -30,18 +30,22 @@ from cumm import cudasim, dtypes
 from cumm import tensorview as tv
 from cumm.common import (CummNVRTCLib, GemmBasic, GemmBasicHost, PyBind11, TensorView,
                          TensorViewKernel)
-from cumm.constants import CUTLASS_MODE
+from cumm.constants import CUMM_HIP_BUILD, CUTLASS_MODE
 from cumm.core_cc.csrc.arrayref import ArrayPtr
 from cumm.gemm import codeops, kernel
 from cumm.gemm.algospec.core import GemmAlgo, ShuffleStrideType, TensorOp
 from cumm.gemm.core import MetaArray, array_type, metaseq, seq
 from cumm.gemm.core.metaarray import MetaArray
 from cumm.gemm.utils import GemmUtilsCPU
-from cumm.gemm.constants import NVRTCMode
+from cumm.gemm.constants import HIP_MAX_SMEM_PER_BLOCK, NVRTCMode
 from cumm.gemm.nvrtc_code import nvrtc_gemm_template
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from cumm.conv.main import GemmKernel as ConvKernel
+
+# the families a HIP build generates
+_HIP_GEMM_ALGOS = (GemmAlgo.Simt, GemmAlgo.SimtDP4A, GemmAlgo.SimtDP2A,
+                   GemmAlgo.AmdMfma, GemmAlgo.AmdWmma)
 
 class GemmAlgoParams(object):
     def __init__(
@@ -90,11 +94,20 @@ class GemmAlgoParams(object):
     def support_splitk(self):
         return self.splitk_serial or self.splitk_parallel
 
+    def kernel_smem_size(self) -> int:
+        return gen_gemm_kernels(self).smem_size
+
     def skipped(self):
         if self.dtype_a == dtypes.int8:
             if self.tensorop is not None:
                 if (self.trans_a or not self.trans_b):
                     return True
+        if CUMM_HIP_BUILD:
+            # NVIDIA tensor-op kernels have no HIP form, and some of their
+            # descriptors cannot even be built.
+            if self.algo not in _HIP_GEMM_ALGOS:
+                return True
+            return self.kernel_smem_size() > HIP_MAX_SMEM_PER_BLOCK
         return False
 
 def gen_gemm_params(
@@ -308,6 +321,20 @@ def gen_gemm_kernels(params: GemmAlgoParams,
                              access_per_vector=params.access_per_vector,
                              nvrtc_mode=nvrtc_mode,
                              nvrtc_compile=params.is_nvrtc)
+
+
+def filter_hip_smem_limit(params: list, kernels: list):
+    """params and kernels without the kernels that need more shared memory
+    than a HIP block can use; they would fail at launch."""
+    keep = [
+        i for i, k in enumerate(kernels)
+        if k.smem_size <= HIP_MAX_SMEM_PER_BLOCK
+    ]
+    if not keep:
+        raise ValueError(
+            "every kernel needs more shared memory than the "
+            f"{HIP_MAX_SMEM_PER_BLOCK} bytes a HIP block can use")
+    return [params[i] for i in keep], [kernels[i] for i in keep]
 
 
 class SpconvKernel(pccm.Class):
@@ -749,6 +776,9 @@ class GemmMainUnitTest(pccm.ParameterizedClass):
             assert len(gemm_params) > 0
             self.all_params = gemm_params
             self.all_kernels = [gen_gemm_kernels(p) for p in self.all_params]
+        if CUMM_HIP_BUILD:
+            self.all_params, self.all_kernels = filter_hip_smem_limit(
+                self.all_params, self.all_kernels)
         self.ker_names = [k.get_algo_name() for k in self.all_kernels]
         assert len(set(self.ker_names)) == len(
             self.ker_names), "kernel must unique"

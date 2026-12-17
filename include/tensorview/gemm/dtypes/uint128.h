@@ -47,7 +47,7 @@ namespace tv {
 
 /// Optionally enable GCC's built-in type
 #if defined(__x86_64) && !defined(__CUDA_ARCH__)
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__SIZEOF_INT128__)
 #define TV_UINT128_NATIVE
 #elif defined(_MSC_VER)
 #define CUTLASS_INT128_ARITHMETIC

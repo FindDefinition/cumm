@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import collections
+import ctypes
+import functools
 import importlib.util
 import os
 import re
@@ -25,6 +27,7 @@ import pccm
 from ccimport import compat
 
 from cumm.constants import CUMM_APPLE_METAL_CPP_ROOT, CUMM_CPU_ONLY_BUILD, TENSORVIEW_LIBCUDACXX_PATH, TENSORVIEW_INCLUDE_PATH
+from cumm.constants import CUMM_DISABLE_JIT, CUMM_HIP_BUILD, CUMM_ROCM_PATH, CUMM_ROCM_PREBUILT_ARCHS
 from cumm.constants import PACKAGE_ROOT
 
 def get_executable_path(executable: str) -> str:
@@ -256,6 +259,8 @@ _CACHED_CUDA_INCLUDE_LIB: Optional[Tuple[List[Path], Path]] = None
 
 def _get_cuda_include_lib():
     global _CACHED_CUDA_INCLUDE_LIB
+    if CUMM_HIP_BUILD:
+        return _get_hip_include_lib()
     if _CACHED_CUDA_INCLUDE_LIB is None:
         if compat.InWindows:
             try:
@@ -343,11 +348,330 @@ def _get_cuda_include_lib():
         return _CACHED_CUDA_INCLUDE_LIB
 
 
+# HIP (ROCm) build support. Kernels keep their CUDA spelling; the headers in
+# tensorview/hip/shim stand in for the CUDA headers and map them to HIP.
+TENSORVIEW_HIP_SHIM_PATH = str(Path(TENSORVIEW_INCLUDE_PATH) / "tensorview" / "hip" / "shim")
+
+_HIP_ALL_ARCHS = [
+    "gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102", "gfx1151",
+    "gfx1200", "gfx1201", "gfx1250"
+]
+
+
+def hip_arch_to_cc(arch: str) -> Tuple[int, int]:
+    """major/minor that HIP reports for a gfx target (gfx942 -> (9, 4)).
+    Several targets share a value, so never select kernels by it.
+    """
+    num = arch[3:].split("-")[0]
+    return (int(num[:-2]), int(num[-2], 16))
+
+
+def _get_rocm_path() -> Path:
+    assert CUMM_ROCM_PATH is not None, ("compiling HIP sources needs the ROCm "
+        "development files (rocm[devel] or ROCM_PATH); compiling kernels at "
+        "run time with hipRTC doesn't")
+    return CUMM_ROCM_PATH
+
+
+def _get_hip_compiler() -> str:
+    exe = "amdclang++.exe" if compat.InWindows else "amdclang++"
+    for d in ["lib/llvm/bin", "llvm/bin", "bin"]:
+        path = _get_rocm_path() / d / exe
+        if path.exists():
+            return str(path)
+    raise ValueError(f"can't find {exe} in {_get_rocm_path()}")
+
+
+def _detect_hip_archs() -> List[str]:
+    root = _get_rocm_path()
+    exe_suffix = ".exe" if compat.InWindows else ""
+    tools = [
+        root / "lib" / "llvm" / "bin" / f"amdgpu-arch{exe_suffix}",
+        root / "llvm" / "bin" / f"amdgpu-arch{exe_suffix}",
+        root / "bin" / f"offload-arch{exe_suffix}",
+    ]
+    for tool in tools:
+        if not tool.exists():
+            continue
+        try:
+            out = subprocess.check_output([str(tool)],
+                                          stderr=subprocess.DEVNULL)
+        except Exception:
+            continue
+        archs = []
+        for line in out.decode("utf-8").split():
+            arch = line.strip().split(":")[0]
+            if arch.startswith("gfx") and arch != "gfx000" and arch not in archs:
+                archs.append(arch)
+        if archs:
+            return archs
+    return []
+
+
+def get_hip_archs() -> List[str]:
+    """gfx targets to build for: CUMM_HIP_ARCH_LIST (separated by ';', ',' or
+    spaces, "all" for the default release list), else the local GPUs.
+    """
+    arch_list = os.getenv("CUMM_HIP_ARCH_LIST", "")
+    if CUMM_ROCM_PATH is None:
+        # a ROCm wheel without the development files only compiles at run
+        # time, for the device's own target
+        return list(CUMM_ROCM_PREBUILT_ARCHS)
+    if arch_list.strip().lower() == "all":
+        return list(_HIP_ALL_ARCHS)
+    if arch_list.strip():
+        archs = re.split(r"[;, ]+", arch_list.strip())
+        res = []
+        for a in archs:
+            a = a.strip().split(":")[0]
+            if a and a not in res:
+                assert re.match(r"^gfx[0-9a-f]+(-strict)?$", a), f"invalid gfx target {a}"
+                res.append(a)
+        return res
+    archs = _detect_hip_archs()
+    if not archs:
+        raise ValueError(
+            "can't detect AMD GPU, use env CUMM_HIP_ARCH_LIST to specify "
+            "targets, for example, export CUMM_HIP_ARCH_LIST=\"gfx942\"")
+    return archs
+
+
+def _get_hip_device_cflags() -> List[str]:
+    if CUMM_ROCM_PATH is None:
+        # hipRTC takes only the macros
+        return ["-D__HIP_PLATFORM_AMD__"]
+    flags = ["-x", "hip", f"--rocm-path={_get_rocm_path()}", "-fno-gpu-rdc"]
+    flags += [f"--offload-arch={a}" for a in get_hip_archs()]
+    flags += ["-D__HIP_PLATFORM_AMD__"]
+    return flags
+
+
+def get_hip_build_kwargs() -> dict:
+    """keyword arguments for pccm.builder.build_pybind that compile .cu
+    sources with the ROCm clang. Returns {} for CUDA and CPU builds.
+    """
+    if not CUMM_HIP_BUILD:
+        return {}
+    compiler = _get_hip_compiler()
+    if compat.InWindows:
+        # the map splits each entry at ':', so a path with a drive letter
+        # can't be in it; name the compiler and put its directory on PATH
+        compiler_dir = str(Path(compiler).parent)
+        paths = os.environ.get("PATH", "").split(os.pathsep)
+        if not paths or os.path.normcase(paths[0]) != os.path.normcase(compiler_dir):
+            os.environ["PATH"] = os.pathsep.join([compiler_dir, *paths])
+        compiler = Path(compiler).stem
+    cmap = os.getenv("CCIMPORT_COMPILER_LINKER_MAP", "")
+    items = [x for x in cmap.split(",") if x.strip() and not x.strip().startswith("clang++:")]
+    items.append(f"clang++:{compiler}")
+    os.environ["CCIMPORT_COMPILER_LINKER_MAP"] = ",".join(items)
+    return {
+        "suffix_to_compiler": {".cu": "clang++"},
+        "disable_pch": True,
+    }
+
+
+class _DlInfo(ctypes.Structure):
+    _fields_ = [("dli_fname", ctypes.c_char_p), ("dli_fbase", ctypes.c_void_p),
+                ("dli_sname", ctypes.c_char_p), ("dli_saddr", ctypes.c_void_p)]
+
+
+def _get_dladdr():
+    for lib in (None, "libdl.so.2"):
+        try:
+            return ctypes.CDLL(lib).dladdr
+        except (OSError, TypeError, AttributeError):
+            pass
+    return None
+
+
+def _windows_module_of_address(address: int) -> Optional[Path]:
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetModuleHandleExW.argtypes = [ctypes.c_uint32, ctypes.c_void_p,
+                                            ctypes.POINTER(ctypes.c_void_p)]
+    kernel32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                                            ctypes.c_uint32]
+    code = (ctypes.c_ubyte * 6).from_address(address)
+    if code[0] == 0xFF and code[1] == 0x25:
+        # the extension's import thunk, jmp [rip+disp32]: follow it to the
+        # function in the DLL
+        disp = int.from_bytes(bytes(code[2:6]), "little", signed=True)
+        address = ctypes.c_uint64.from_address(address + 6 + disp).value
+    module = ctypes.c_void_p()
+    # GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | ..._UNCHANGED_REFCOUNT
+    if not kernel32.GetModuleHandleExW(0x4 | 0x2, address, ctypes.byref(module)):
+        return None
+    buf = ctypes.create_unicode_buffer(32768)
+    if not kernel32.GetModuleFileNameW(module, buf, len(buf)):
+        return None
+    return Path(os.path.realpath(buf.value))
+
+
+def _bound_hip_runtime() -> Tuple[List[Path], Optional[int]]:
+    """the HIP runtime and hipRTC libraries cumm's extension is bound to, and
+    the runtime's HIP version. The extension reports the addresses its own
+    references resolved to, so dladdr (GetModuleHandleEx on Windows) names
+    the copies it uses even if the process loaded another ROCm's too; where
+    neither exists, the libraries are those of the pip ROCm SDK, which a ROCm
+    wheel preloads."""
+    from cumm.core_cc.common import CompileInfo
+    version, runtime_func, hiprtc_func = CompileInfo.get_hip_runtime_info()
+    libs: List[Path] = []
+    dladdr = _get_dladdr()
+    if dladdr is not None:
+        for address in (runtime_func, hiprtc_func):
+            info = _DlInfo()
+            if (address and dladdr(ctypes.c_void_p(address), ctypes.byref(info))
+                    and info.dli_fname):
+                libs.append(Path(os.path.realpath(os.fsdecode(info.dli_fname))))
+    elif compat.InWindows:
+        for address in (runtime_func, hiprtc_func):
+            path = _windows_module_of_address(address) if address else None
+            if path is not None:
+                libs.append(path)
+    else:
+        try:
+            import rocm_sdk
+            libs = list(rocm_sdk.find_libraries("amdhip64", "hiprtc"))
+        except Exception:
+            pass
+    return libs, (version if version >= 0 else None)
+
+
+def _hip_header_version(include: Path) -> Optional[int]:
+    header = include / "hip" / "hip_version.h"
+    if not header.exists():
+        return None
+    text = header.read_text()
+    parts = [re.search(rf"#define\s+HIP_VERSION_{p}\s+(\d+)", text)
+             for p in ("MAJOR", "MINOR", "PATCH")]
+    if not all(parts):
+        return None
+    major, minor, patch = (int(m.group(1)) for m in parts)
+    return major * 10000000 + minor * 100000 + patch
+
+
+def _hip_version_str(version: int) -> str:
+    return (f"{version // 10000000}.{version // 100000 % 100}."
+            f"{version % 100000}")
+
+
+# hipRTC predefines its release's HIP_VERSION_MAJOR/MINOR/PATCH, with no header.
+# An error, unlike a warning, is still logged under -w or
+# -Wno-#pragma-messages (HIPRTC_COMPILE_OPTIONS_APPEND), and it stops the
+# compile before code generation; the failed compile is expected.
+_HIPRTC_VERSION_SRC = (
+    b"#define CUMM_STR_(x) #x\n"
+    b"#define CUMM_STR(x) CUMM_STR_(x)\n"
+    b"#pragma GCC error(\"cumm_hiprtc_version \" CUMM_STR(HIP_VERSION_MAJOR) \" \" "
+    b"CUMM_STR(HIP_VERSION_MINOR) \" \" CUMM_STR(HIP_VERSION_PATCH))\n")
+
+
+@functools.lru_cache(maxsize=None)
+def _hiprtc_hip_version(hiprtc: Path) -> Optional[int]:
+    """HIP version of the release of a hipRTC library, from a header-less
+    compile (hiprtcVersion doesn't tell releases apart)."""
+    lib = ctypes.CDLL(str(hiprtc))
+    prog = ctypes.c_void_p()
+    if lib.hiprtcCreateProgram(ctypes.byref(prog), _HIPRTC_VERSION_SRC,
+                               b"cumm_hiprtc_version.hip", 0, None, None) != 0:
+        return None
+    try:
+        lib.hiprtcCompileProgram(prog, 0, None)
+        size = ctypes.c_size_t(0)
+        lib.hiprtcGetProgramLogSize(prog, ctypes.byref(size))
+        log = ctypes.create_string_buffer(size.value + 1)
+        lib.hiprtcGetProgramLog(prog, log)
+    finally:
+        lib.hiprtcDestroyProgram(ctypes.byref(prog))
+    m = re.search(rb"cumm_hiprtc_version (\d+) (\d+) (\d+)", log.value)
+    if m is None:
+        return None
+    major, minor, patch = (int(g) for g in m.groups())
+    return major * 10000000 + minor * 100000 + patch
+
+
+def get_hiprtc_hip_include() -> Path:
+    """HIP headers for hipRTC, which builds in hip_runtime.h only: those of
+    the HIP runtime cumm's extension uses, found next to its libraries, else
+    those of ROCM_PATH or another found ROCm root if their HIP version is the
+    runtime's. Headers of another HIP version compile without an error and
+    can differ in behavior, so they are refused, and so is a hipRTC library
+    of another release than the runtime's.
+    """
+    libs, version = _bound_hip_runtime()
+    if version is None:
+        raise RuntimeError(
+            "can't find the HIP runtime library cumm uses, so hipRTC can't be "
+            "given its HIP headers")
+    hiprtc = next((lib for lib in libs if "hiprtc" in lib.name), None)
+    runtime = next((lib for lib in libs if "amdhip64" in lib.name), None)
+    hiprtc_str = f" ({hiprtc})" if hiprtc is not None else ""
+    runtime_str = f" ({runtime})" if runtime is not None else ""
+    if hiprtc is not None:
+        hiprtc_version = _hiprtc_hip_version(hiprtc)
+        if hiprtc_version is None:
+            raise RuntimeError(
+                f"hipRTC{hiprtc_str} didn't report its HIP version in a test "
+                "compile, so cumm can't tell whether it is from the ROCm "
+                f"release of the HIP runtime cumm uses{runtime_str}")
+        if hiprtc_version != version:
+            raise RuntimeError(
+                f"hipRTC{hiprtc_str} is from HIP "
+                f"{_hip_version_str(hiprtc_version)}, but the HIP runtime "
+                f"cumm uses{runtime_str} is from HIP "
+                f"{_hip_version_str(version)}. hipRTC builds in its own "
+                "hip_runtime.h, so it must come from the runtime's ROCm "
+                "release: load that release's hipRTC library, or none, "
+                "before importing cumm.")
+    candidates = [lib.parent.parent / "include" for lib in libs]
+    if CUMM_ROCM_PATH is not None:
+        candidates.append(CUMM_ROCM_PATH / "include")
+    others: List[str] = []
+    for include in candidates:
+        header_version = _hip_header_version(include)
+        if header_version == version:
+            return include
+        if header_version is not None:
+            others.append(f"HIP {_hip_version_str(header_version)} in {include}")
+    found = f" (found only {', '.join(others)})" if others else ""
+    raise RuntimeError(
+        f"hipRTC{hiprtc_str} needs the HIP {_hip_version_str(version)} headers "
+        f"of the HIP runtime cumm uses{runtime_str}, and none were found{found}. "
+        "Install the ROCm runtime package of the same version in this "
+        "Python environment (pip install \"rocm[libraries]\"), or set "
+        "ROCM_PATH to a ROCm installation with HIP "
+        f"{_hip_version_str(version)} headers.")
+
+
+def _get_hip_include_lib() -> Tuple[List[Path], Optional[Path]]:
+    if CUMM_ROCM_PATH is None:
+        # a ROCm wheel without the development files compiles nothing but
+        # hipRTC kernels (whose HIP headers come from the runtime, see
+        # get_hiprtc_hip_include) and links nothing
+        return [Path(TENSORVIEW_HIP_SHIM_PATH)], None
+    root = CUMM_ROCM_PATH
+    return [Path(TENSORVIEW_HIP_SHIM_PATH), root / "include"], root / "lib"
+
+
+def _add_hip_kernel_flags(build_meta):
+    build_meta.add_public_cflags("clang++", *_get_hip_device_cflags())
+    build_meta.add_public_cflags("g++", "-D__HIP_PLATFORM_AMD__")
+    build_meta.add_public_cflags("cl", "/D__HIP_PLATFORM_AMD__")
+
+
 class GemmKernelFlags(pccm.Class):
     """gemm support nvrtc, so we use less flags here.
     """
     def __init__(self):
         super().__init__()
+        if CUMM_HIP_BUILD:
+            self.cuda_archs = [hip_arch_to_cc(a) for a in get_hip_archs()]
+            self.has_ptx = False
+            includes, lib64 = _get_cuda_include_lib()
+            self.build_meta.add_public_includes(*includes)
+            _add_hip_kernel_flags(self.build_meta)
+            return
         gpu_arch_flags, self.cuda_archs, self.has_ptx = _get_cuda_arch_flags(True)
         includes, lib64 = _get_cuda_include_lib()
         self.build_meta.add_public_includes(*includes)
@@ -359,6 +683,13 @@ class GemmKernelFlags(pccm.Class):
 class GenericKernelFlags(pccm.Class):
     def __init__(self):
         super().__init__()
+        if CUMM_HIP_BUILD:
+            self.cuda_archs = [hip_arch_to_cc(a) for a in get_hip_archs()]
+            self.has_ptx = False
+            includes, lib64 = _get_cuda_include_lib()
+            self.build_meta.add_public_includes(*includes)
+            _add_hip_kernel_flags(self.build_meta)
+            return
         gpu_arch_flags, self.cuda_archs, self.has_ptx = _get_cuda_arch_flags(False)
         includes, lib64 = _get_cuda_include_lib()
         self.build_meta.add_public_includes(*includes)
@@ -382,6 +713,14 @@ class CUDALibs(pccm.Class):
         else:
             self.add_dependency(GenericKernelFlags)
             include, lib64 = _get_cuda_include_lib()
+            if CUMM_HIP_BUILD:
+                self.build_meta.libraries.extend(["amdhip64"])
+                self.build_meta.libpaths.append(lib64)
+                if not compat.InWindows and not CUMM_DISABLE_JIT:
+                    # local builds find the ROCm runtime through a run path;
+                    # wheels (CUMM_DISABLE_JIT=1) preload it in cumm/__init__.py
+                    self.build_meta.add_ldflags("g++,clang++", f"-Wl,-rpath,{lib64}")
+                return
             cudart_lib_name = "cudart"
             if compat.InLinux:
                 cudart_lib_name = get_cuda_lib_link_name_linux(lib64, "cudart")
@@ -402,6 +741,20 @@ class TensorViewCompileLinkFlags(pccm.Class):
         self.build_meta.add_global_cflags("nvcc", "--expt-relaxed-constexpr")
         self.build_meta.add_global_cflags("cl",  "/O2")
         self.build_meta.add_global_cflags("g++,clang++", "-O3")
+        if CUMM_HIP_BUILD:
+            # every .cu of a build is compiled as HIP, including those of
+            # classes that don't depend on the kernel flag classes.
+            self.build_meta.add_global_includes(*_get_hip_include_lib()[0])
+            self.build_meta.add_global_cflags("clang++", *_get_hip_device_cflags())
+            if compat.InWindows:
+                # ccimport adds -fPIC to every clang++ compile, which clang
+                # rejects for an MSVC target. A repeated flag keeps its first
+                # position, so naming it here leaves -fno-pic as the last word.
+                self.build_meta.add_global_cflags("clang++", "-fPIC", "-fno-pic")
+                # link with the DLL C runtime (/MD), as the cl objects do
+                self.build_meta.add_global_cflags("clang++", "-fms-runtime-lib=dll")
+            self.build_meta.add_global_cflags("g++", "-D__HIP_PLATFORM_AMD__")
+            self.build_meta.add_global_cflags("cl", "/D__HIP_PLATFORM_AMD__")
 
 class TensorViewImplFlags(pccm.Class):
     def __init__(self):
@@ -467,6 +820,9 @@ class CummNVRTCLib(pccm.Class):
 class CummNVRTCLink(pccm.Class):
     def __init__(self):
         super().__init__()
+        if CUMM_HIP_BUILD:
+            self.build_meta.add_libraries("hiprtc")
+            return
         if compat.InLinux:
             include, lib = _get_cuda_include_lib()
             nvrtc_lib_name = get_cuda_lib_link_name_linux(lib, "nvrtc")
@@ -489,10 +845,24 @@ class _CudaInclude(pccm.Class):
             self.add_include("cuda.h")
             self.build_meta.add_private_includes(include)
 
+class _HipRTCInclude(pccm.Class):
+    def __init__(self):
+        super().__init__()
+        self.add_include("cstdint", "hip/hiprtc.h")
+
 class CompileInfo(pccm.Class):
     def __init__(self):
         super().__init__()
-        if not CUMM_CPU_ONLY_BUILD and not compat.IsAppleSiliconMacOs:
+        self.hip_archs: List[str] = []
+        if CUMM_HIP_BUILD:
+            self.hip_archs = get_hip_archs()
+            self.cuda_archs = [hip_arch_to_cc(a) for a in self.hip_archs]
+            self.gemm_cuda_archs = self.cuda_archs
+            self.has_ptx = False
+            self.gemm_has_ptx = False
+            self.ptx_arch = (0, 0)
+            self.gemm_ptx_arch = (0, 0)
+        elif not CUMM_CPU_ONLY_BUILD and not compat.IsAppleSiliconMacOs:
             include, lib64 = _get_cuda_include_lib()
             _, self.cuda_archs, self.has_ptx = _get_cuda_arch_flags()
             self.ptx_arch = self.cuda_archs[-1]
@@ -519,6 +889,10 @@ class CompileInfo(pccm.Class):
         code = pccm.code()
         if CUMM_CPU_ONLY_BUILD or compat.IsAppleSiliconMacOs:
             code.raw(f"return std::make_tuple(-1, -1);")
+        elif CUMM_HIP_BUILD:
+            # HIP runtime version, not a CUDA one; see is_hip_build.
+            code.add_dependency(_CudaInclude)
+            code.raw(f"return std::make_tuple(HIP_VERSION_MAJOR, HIP_VERSION_MINOR);")
         else:
             code.add_dependency(_CudaInclude)
             code.raw(f"""
@@ -530,6 +904,67 @@ class CompileInfo(pccm.Class):
             #endif
             """)
         return code.ret("std::tuple<int, int>")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def is_hip_build(self):
+        code = pccm.code()
+        code.raw(f"return {'true' if CUMM_HIP_BUILD else 'false'};")
+        return code.ret("bool")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def get_hip_runtime_info(self):
+        # HIP runtime version and the addresses this module's references to
+        # hipRuntimeGetVersion and hiprtcCreateProgram resolved to, which
+        # name the HIP runtime and hipRTC libraries it uses; (-1, 0, 0) off HIP
+        code = pccm.code()
+        if not CUMM_HIP_BUILD:
+            code.raw(f"return std::make_tuple(-1, size_t(0), size_t(0));")
+            return code.ret("std::tuple<int, size_t, size_t>")
+        code.add_dependency(_CudaInclude, _HipRTCInclude)
+        code.raw(f"""
+        int version = -1;
+        if (hipRuntimeGetVersion(&version) != hipSuccess) {{
+          version = -1;
+        }}
+        return std::make_tuple(
+            version, size_t(reinterpret_cast<std::uintptr_t>(&hipRuntimeGetVersion)),
+            size_t(reinterpret_cast<std::uintptr_t>(&hiprtcCreateProgram)));
+        """)
+        return code.ret("std::tuple<int, size_t, size_t>")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def get_compiled_hip_arch(self):
+        code = pccm.code()
+        code.raw(f"""
+        std::vector<std::string> res;
+        """)
+        for arch in self.hip_archs:
+            code.raw(f"res.push_back(\"{arch}\");")
+        code.raw(f"return res;")
+        return code.ret("std::vector<std::string>")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def hip_arch_is_compiled(self):
+        code = pccm.code()
+        code.arg("arch", "std::string")
+        code.raw(f"""
+        auto pos = arch.find(':');
+        if (pos != std::string::npos){{
+            arch = arch.substr(0, pos);
+        }}
+        """)
+        for a in self.hip_archs:
+            code.raw(f"""
+            if (arch == "{a}"){{
+                return true;
+            }}
+            """)
+        code.raw(f"return false;")
+        return code.ret("bool")
 
     @pccm.pybind.mark
     @pccm.static_function
@@ -662,6 +1097,10 @@ class CompileInfo(pccm.Class):
             ((11, 0), (8, 0)),
             ((10, 2), (7, 5)),
         ]
+        if CUMM_HIP_BUILD:
+            # hipRTC compiles every kernel family generated for HIP.
+            code.raw(f"return true;")
+            return code.ret("bool")
         code.raw(f"""
         auto cuda_ver = get_compiled_cuda_version();
         """)
@@ -740,7 +1179,9 @@ class TensorViewNVRTC(pccm.Class):
             if not CUMM_CPU_ONLY_BUILD:
                 # here we can't depend on GemmKernelFlags
                 # because nvrtc don't support regular arch flags.
-                if TENSORVIEW_LIBCUDACXX_PATH.exists():
+                if CUMM_HIP_BUILD:
+                    includes, lib64 = _get_cuda_include_lib()
+                elif TENSORVIEW_LIBCUDACXX_PATH.exists():
                     includes = [str(TENSORVIEW_LIBCUDACXX_PATH)]
                     includes += _locate_cudart_includes_for_nvrtc()
                 else:
@@ -749,6 +1190,8 @@ class TensorViewNVRTC(pccm.Class):
 
                 self.add_include("tensorview/cuda/kernel_utils.h")
                 self.build_meta.add_public_cflags("nvcc", "-DTV_ENABLE_HARDWARE_ACC")
+                if CUMM_HIP_BUILD:
+                    self.build_meta.add_public_cflags("clang++", "-DTV_ENABLE_HARDWARE_ACC")
             self.add_include("tensorview/tensorview.h")
 
             # if compat.InLinux:

@@ -86,7 +86,7 @@ struct NumericConverter {
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
 template <>
 struct NumericConverter<int32_t, float, FloatRoundStyle::round_to_nearest> {
 
@@ -168,7 +168,91 @@ struct NumericConverter<int32_t, float, FloatRoundStyle::round_toward_zero> {
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-#if defined(__CUDA_ARCH__)
+#if defined(__HIP_DEVICE_COMPILE__)
+template <FloatRoundStyle Round, bool RoundToNearest =
+                                     Round == FloatRoundStyle::round_to_nearest>
+struct HipFloatToInt8Saturate {
+  TV_DEVICE_INLINE
+  static int8_t convert(float s) {
+    // cvt.sat.s8.f32 on CUDA converts NaN to 0
+    if (__builtin_isnan(s)) {
+      return 0;
+    }
+    s = fminf(fmaxf(s, -128.0f), 127.0f);
+    return static_cast<int8_t>(RoundToNearest ? __float2int_rn(s)
+                                              : __float2int_rz(s));
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, float, FloatRoundStyle::round_to_nearest> {
+  using result_type = int8_t;
+  using source_type = float;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_to_nearest;
+
+  TV_HOST_DEVICE_INLINE
+  static result_type convert(source_type const & s) {
+    return HipFloatToInt8Saturate<round_style>::convert(s);
+  }
+
+  TV_HOST_DEVICE_INLINE
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, float, FloatRoundStyle::round_toward_zero> {
+  using result_type = int8_t;
+  using source_type = float;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_toward_zero;
+
+  TV_HOST_DEVICE_INLINE
+  static result_type convert(source_type const & s) {
+    return HipFloatToInt8Saturate<round_style>::convert(s);
+  }
+
+  TV_HOST_DEVICE_INLINE
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, half_t, FloatRoundStyle::round_to_nearest> {
+  using result_type = int8_t;
+  using source_type = half_t;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_to_nearest;
+
+  TV_HOST_DEVICE_INLINE
+  static result_type convert(source_type const & s) {
+    return HipFloatToInt8Saturate<round_style>::convert(float(s));
+  }
+
+  TV_HOST_DEVICE_INLINE
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, half_t, FloatRoundStyle::round_toward_zero> {
+  using result_type = int8_t;
+  using source_type = half_t;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_toward_zero;
+
+  TV_HOST_DEVICE_INLINE
+  static result_type convert(source_type const & s) {
+    return HipFloatToInt8Saturate<round_style>::convert(float(s));
+  }
+
+  TV_HOST_DEVICE_INLINE
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+#elif defined(__CUDA_ARCH__)
 template <>
 struct NumericConverter<int8_t, float, FloatRoundStyle::round_to_nearest> {
 
@@ -302,6 +386,58 @@ struct NumericConverter<int8_t, float, FloatRoundStyle::round_toward_zero> {
     intermediate = std::min(intermediate, (int32_t)std::numeric_limits<int8_t>::max());
 
     return static_cast<result_type>(intermediate);
+  }
+
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+// HIP's host pass instantiates these through the int8 epilogue with an f16
+// compute type; on CUDA they serve host code such as the converter test
+// (nvcc's host pass does not instantiate the device-only epilogue). Same
+// results as the device pass and as CUDA's cvt.{rni,rzi}.sat.s8.f32: NaN
+// gives 0, ties round to even.
+template <FloatRoundStyle Round>
+struct HostFloatToInt8Saturate {
+  static int8_t convert(float s) {
+    if (std::isnan(s)) {
+      return 0;
+    }
+    s = std::fmin(std::fmax(s, -128.0f), 127.0f);
+    float t = std::trunc(s);
+    float d = std::fabs(s - t);
+    if (Round == FloatRoundStyle::round_to_nearest &&
+        (d > 0.5f || (d == 0.5f && std::fmod(t, 2.0f) != 0.0f))) {
+      t += std::copysign(1.0f, s);
+    }
+    return static_cast<int8_t>(t);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, half_t, FloatRoundStyle::round_to_nearest> {
+  using result_type = int8_t;
+  using source_type = half_t;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_to_nearest;
+
+  static result_type convert(source_type const & s) {
+    return HostFloatToInt8Saturate<round_style>::convert(float(s));
+  }
+
+  result_type operator()(source_type const &s) {
+    return convert(s);
+  }
+};
+
+template <>
+struct NumericConverter<int8_t, half_t, FloatRoundStyle::round_toward_zero> {
+  using result_type = int8_t;
+  using source_type = half_t;
+  static FloatRoundStyle const round_style = FloatRoundStyle::round_toward_zero;
+
+  static result_type convert(source_type const & s) {
+    return HostFloatToInt8Saturate<round_style>::convert(float(s));
   }
 
   result_type operator()(source_type const &s) {

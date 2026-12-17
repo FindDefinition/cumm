@@ -24,7 +24,7 @@ from cumm import tensorview as tv
 from cumm.common import (GemmBasic, GemmBasicKernel, TensorView,
                          TensorViewKernel, TensorViewNVRTC,
                          TensorViewNVRTCKernel, GemmKernelFlags)
-from cumm.constants import (CUTLASS_DEBUG, CUTLASS_INPUT_ITER, CUTLASS_MODE,
+from cumm.constants import (CUMM_HIP_BUILD, CUTLASS_DEBUG, CUTLASS_INPUT_ITER, CUTLASS_MODE,
                             CUTLASS_OUTPUT_ITER, CUTLASS_SMEM_WARP_ITER)
 from cumm.core_cc.csrc.arrayref import ArrayPtr
 from cumm.gemm import (constants, layout, mask_iters, out_iters, thread_map,
@@ -426,6 +426,10 @@ class GemmKernel(GemmComponentBase):
         self.is_nvrtc = nvrtc_mode != NVRTCMode.Disabled
         self.nvrtc_mode = nvrtc_mode
         self.async_kernel = async_kernel
+        if CUMM_HIP_BUILD and nvrtc_mode == NVRTCMode.DynamicParallism:
+            raise NotImplementedError(
+                "NVRTCMode.DynamicParallism needs device-side kernel launch, "
+                "which HIP doesn't have. use ConstantMemory or KernelAndCPU.")
         self.split_d_params = split_d_params
         transpose_gemm = trans_c
         if transpose_gemm:
@@ -462,7 +466,10 @@ class GemmKernel(GemmComponentBase):
 
         self.warp_count_shape = tile_shape // warp_tile_shape
         self.warp_count = self.warp_count_shape.prod()
-        self.num_threads = self.warp_count * constants.WARP_SIZE
+        # a warp of the AMD matrix families is a whole wavefront
+        self.warp_size = getattr(algo_spec, "warp_size", constants.WARP_SIZE)
+        self.device_guard = getattr(algo_spec, "device_guard", None)
+        self.num_threads = self.warp_count * self.warp_size
         self.partk = self.warp_count_shape[2]
         self.add_param_class("inpitera", self.input_spec.input_iter_a,
                              "InputIteratorA")
@@ -585,6 +592,7 @@ class GemmKernel(GemmComponentBase):
     @pccm.cuda.cuda_global_function  # (inline=True)
     def gemm_kernel(self):
         code = pccm.code()
+        constants.add_hip_launch_bounds(code, self.num_threads)
         if self.is_nvrtc:
             if self.nvrtc_mode != NVRTCMode.ConstantMemory:
                 if self.nvrtc_mode == NVRTCMode.Direct:
@@ -603,8 +611,7 @@ class GemmKernel(GemmComponentBase):
         arch_num = min_arch[0] * 100 + min_arch[1] * 10
         # use __CUDA_ARCH__ macro to reduce binary size
         # TODO this macro can't reduce compile time
-        with code.macro_if_(
-                f"defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= {arch_num})"):
+        with code.macro_if_(constants.kernel_body_guard(arch_num, self.device_guard)):
             if CUTLASS_MODE:
                 code.raw(f"""
                 CutlassGemm::ThreadblockSwizzle threadblock_swizzle;
@@ -714,10 +721,16 @@ class GemmKernel(GemmComponentBase):
                     thread_idx,
                     {b_offset});
                 """)
-            code.raw(f"""
-            int warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
-            int lane_idx = threadIdx.x % 32;
-            """)
+            if self.warp_size != constants.WARP_SIZE:
+                code.raw(f"""
+                int warp_idx = threadIdx.x / {self.warp_size};
+                int lane_idx = threadIdx.x % {self.warp_size};
+                """)
+            else:
+                code.raw(f"""
+                int warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
+                int lane_idx = threadIdx.x % 32;
+                """)
             if CUTLASS_SMEM_WARP_ITER:
                 if not CUTLASS_DEBUG:
                     # code.raw(f"""
@@ -930,6 +943,7 @@ class GemmKernel(GemmComponentBase):
                         semaphore.release(lock);
                     }}
                     """)
+        constants.add_hip_target_trap(code, self.device_guard)
         with code.macro_else_():
             code.raw(f"""
             tv::printf2_once("this arch isn't supported!");

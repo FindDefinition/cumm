@@ -18,6 +18,7 @@ import numpy as np
 import pccm
 
 from cumm import cudasim, dtypes
+from cumm.constants import CUMM_HIP_BUILD
 from cumm.gemm import constants, core
 
 
@@ -96,6 +97,14 @@ class GlobalLoad(pccm.ParameterizedClass):
             code.raw(f"""
             if (pred){{
                 frag_ptr[0] = reinterpret_cast<{self.load_dtype} const*>(ptr)[0];
+            }}
+            """)
+        elif CUMM_HIP_BUILD:
+            # no PTX on HIP; the fragment is left unchanged when pred is false.
+            code.raw(f"""
+            if (pred){{
+                *reinterpret_cast<{self.fragment_t}*>(frag_ptr) = 
+                    *reinterpret_cast<{self.fragment_t} const*>(ptr);
             }}
             """)
         else:

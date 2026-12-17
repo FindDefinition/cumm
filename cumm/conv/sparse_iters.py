@@ -22,6 +22,7 @@ from pccm.core import FunctionCode
 from pccm.targets.cuda_ptx import RegDType
 
 from cumm import cudasim, dtypes
+from cumm.constants import CUMM_HIP_BUILD
 from cumm.common import (GemmBasic, GemmBasicKernel, TensorView,
                          TensorViewMath, TensorViewNVRTC)
 from cumm.conv import bases, params
@@ -290,6 +291,11 @@ class ForwardDgradSparseIOIterator(bases.ConvInputIterator):
                     code.raw(
                         f"pred{s}_{ss} = mask_[0] & (1u << ({s * self.sub_tile_shape[0] * self.tmap.iterations[1]} + {ss}));"
                     )
+                    if CUMM_HIP_BUILD:
+                        # no PTX on HIP; unchanged when the predicate is false
+                        code.raw(f"if (pred{s}_{ss}) indices_[{s * self.sub_tile_shape[0] + ss}] = "
+                                 f"params_.mask_argsort_ptr_[{s * self.tmap.delta[0] + ss}];")
+                        continue
                     with code.asm_block() as asm:
                         mask_ptr = asm.reg_ptr("indices_", RegDType.B32)
                         pred_ptr = asm.ext_reg(f"pred{s}_{ss}", RegDType.B32)
@@ -324,6 +330,11 @@ class ForwardDgradSparseIOIterator(bases.ConvInputIterator):
                     code.raw(
                         f"pred = mask_[0] & (1u << ({s * self.sub_tile_shape[0] * self.tmap.iterations[1]} + {ss}));"
                     )
+                    if CUMM_HIP_BUILD:
+                        # no PTX on HIP; unchanged when the predicate is false
+                        code.raw(f"if (pred) mask_inds[{s * self.sub_tile_shape[0] + ss}] = "
+                                 f"params_.mask_argsort_ptr_[{s * self.tmap.delta[0] + ss}];")
+                        continue
                     with code.asm_block() as asm:
                         mask_ptr = asm.reg_ptr("mask_inds", RegDType.B32)
                         pred_ptr = asm.ext_reg("pred", RegDType.B32)
@@ -883,6 +894,11 @@ class ForwardDgradSparseIOIteratorV2Mask(bases.ConvInputIterator):
                     code.raw(
                         f"pred{s}_{ss} = mask_.query_coord({s}, 0, {ss}, 0);")
 
+                    if CUMM_HIP_BUILD:
+                        # no PTX on HIP; unchanged when the predicate is false
+                        code.raw(f"if (pred{s}_{ss}) indices_[{s * self.sub_tile_shape[0] + ss}] = "
+                                 f"params_.mask_argsort_ptr_[{s * self.tmap.delta[0] + ss}];")
+                        continue
                     with code.asm_block() as asm:
                         mask_ptr = asm.reg_ptr("indices_", RegDType.B32)
                         pred_ptr = asm.ext_reg(f"pred{s}_{ss}", RegDType.B32)
@@ -914,6 +930,11 @@ class ForwardDgradSparseIOIteratorV2Mask(bases.ConvInputIterator):
                     #     f"pred = mask_[0] & (1u << ({s} * {self.sub_tile_shape[0]} + {ss}));"
                     # )
                     code.raw(f"pred = mask_.query_coord({s}, 0, {ss}, 0);")
+                    if CUMM_HIP_BUILD:
+                        # no PTX on HIP; unchanged when the predicate is false
+                        code.raw(f"if (pred) mask_inds[{s * self.sub_tile_shape[0] + ss}] = "
+                                 f"params_.mask_argsort_ptr_[{s * self.tmap.delta[0] + ss}];")
+                        continue
                     with code.asm_block() as asm:
                         mask_ptr = asm.reg_ptr("mask_inds", RegDType.B32)
                         pred_ptr = asm.ext_reg("pred", RegDType.B32)

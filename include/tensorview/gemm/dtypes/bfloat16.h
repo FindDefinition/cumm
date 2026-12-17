@@ -45,8 +45,8 @@
 #include "half.h"
 #include <tensorview/core/all.h>
 
-#ifdef __CUDACC__
-#if (__CUDACC_VER_MAJOR__ >= 11)
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#if (__CUDACC_VER_MAJOR__ >= 11) || defined(__HIPCC__)
 #include <cuda_bf16.h>
 #endif
 #endif
@@ -450,8 +450,8 @@ template <> struct TypeToDtype<bfloat16_t> {
   static constexpr DType dtype = bfloat16;
 };
 
-#ifdef __CUDACC__
-#if (__CUDACC_VER_MAJOR__ >= 11)
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#if (__CUDACC_VER_MAJOR__ >= 11) || defined(__HIPCC__)
 template <>
 struct equivalent_data_type<bfloat16_t> {
   using type = __nv_bfloat16;

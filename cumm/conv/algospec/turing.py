@@ -39,7 +39,8 @@ class InputTuring(bases.Input):
                  algo: GemmAlgo = GemmAlgo.Turing,
                  mask_sparse: bool = False,
                  increment_k_first: bool = False,
-                 access_per_vector: int = 1):
+                 access_per_vector: int = 1,
+                 warp_size: int = constants.WARP_SIZE):
         ndim = problem.ndim
         self.problem = problem
         self.iter_algo = iter_algo
@@ -66,7 +67,7 @@ class InputTuring(bases.Input):
         self.advance_axis_b = 1 if trans_b else 0
         self.warp_count_shape = tile_shape // warp_tile_shape
         self.warp_count = self.warp_count_shape.prod()
-        self.num_threads = self.warp_count * constants.WARP_SIZE
+        self.num_threads = self.warp_count * warp_size
 
         access_size_bits = 128
         self.alignment_a = access_size_bits // dtype_a.bitsize()

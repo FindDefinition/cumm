@@ -16,7 +16,7 @@
 
 #include <tensorview/core/all.h>
 #ifdef TV_PARALLEL_RTC
-#include <tensorview/core/nvrtc_std.h>
+#include <tensorview/core/rtc_std.h>
 #else
 #include <type_traits>
 #include <limits>

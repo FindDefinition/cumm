@@ -4,6 +4,7 @@
 # Note: To use the 'upload' functionality of this file, you must:
 #   $ pip install twine
 
+import importlib.util
 import io
 import os
 import shutil
@@ -27,6 +28,36 @@ if cuda_ver is not None and cuda_ver != "":
     cuda_ver = cuda_ver.replace(".", "")  # 10.2 to 102
     RELEASE_NAME += "-cu{}".format(cuda_ver)
 
+
+def _load_constants():
+    # cumm/constants.py without importing the cumm package
+    spec = importlib.util.spec_from_file_location(
+        "_cumm_constants", Path(__file__).parent / "cumm" / "constants.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_constants = _load_constants()
+if _constants.TENSORVIEW_IS_ROCM_PREBUILT:
+    # left in the source tree by an earlier in-place build
+    # (CUMM_DISABLE_JIT=1 pip install -e .). It describes that build, not
+    # this one, which writes its own.
+    (Path(__file__).parent / "cumm" / _constants.ROCM_PREBUILT_MARKER).unlink()
+    _constants = _load_constants()
+CUMM_HIP_BUILD = _constants.CUMM_HIP_BUILD
+CUMM_ROCM_BUILD_VERSION = _constants.CUMM_ROCM_BUILD_VERSION
+CUMM_ROCM_FROM_PIP_SDK = _constants.CUMM_ROCM_FROM_PIP_SDK
+if CUMM_HIP_BUILD:
+    # named after the ROCm version the build uses: ROCm 10.2 gives
+    # cumm-rocm102.
+    if cuda_ver:
+        raise ValueError("CUMM_CUDA_VERSION is set, but this is a ROCm build")
+    if CUMM_ROCM_BUILD_VERSION is None:
+        raise ValueError("can't determine the ROCm version of the ROCm "
+                         "installation used for this build")
+    RELEASE_NAME += "-rocm{}{}".format(*CUMM_ROCM_BUILD_VERSION)
+
 DESCRIPTION = 'CUda Matrix Multiply library'
 URL = 'https://github.com/FindDefinition/cumm'
 EMAIL = 'yanyan.sub@outlook.com'
@@ -43,6 +74,9 @@ REQUIRED = [
     "sympy",
     "contextvars; python_version == \"3.6\"",
 ]
+if CUMM_HIP_BUILD and CUMM_ROCM_FROM_PIP_SDK:
+    # the ROCm runtime packages of the release the build used, as in the name
+    REQUIRED.append("rocm[libraries]=={}.{}.*".format(*CUMM_ROCM_BUILD_VERSION))
 
 # What packages are optional?
 EXTRAS = {
@@ -152,6 +186,16 @@ class CopyHeaderCallback(ExtCallback):
         code_path = root / "include"
         cccl_path = root / "third_party" / "cccl"
         shutil.copytree(code_path, include_path)
+        from cumm.constants import ROCM_PREBUILT_MARKER
+        # package_dir may hold one from an earlier build (build/lib.*)
+        (package_dir / "cumm" / ROCM_PREBUILT_MARKER).unlink(missing_ok=True)
+        if CUMM_HIP_BUILD:
+            # NVIDIA libcu++ and libcudadevrt are not part of a ROCm wheel.
+            from cumm.common import get_hip_archs
+            with (package_dir / "cumm" / ROCM_PREBUILT_MARKER).open("w") as f:
+                f.write(" ".join(get_hip_archs()) + "\n")
+                f.write("{}.{}\n".format(*CUMM_ROCM_BUILD_VERSION))
+            return
         if cccl_path.exists():
             libcudacxx_include = cccl_path / "libcudacxx" / "include"
             if libcudacxx_include.exists():
@@ -167,12 +211,32 @@ class CopyHeaderCallback(ExtCallback):
             # target_dir = target_nvrtc_include_path
             # shutil.copytree(nvrtc_headers, target_dir)
 
+class HipPCCMBuild(PCCMBuild):
+    """PCCMBuild for ROCm: PCCMExtension doesn't forward the build_pybind
+    arguments that compile .cu sources with the ROCm clang, so add them
+    here."""
+    def build_extension(self, ext):
+        from cumm.common import get_hip_build_kwargs
+        hip_kwargs = get_hip_build_kwargs()
+        build_pybind = pccm.builder.build_pybind
+
+        def build_pybind_hip(*args, **kwargs):
+            kwargs.update(hip_kwargs)
+            return build_pybind(*args, **kwargs)
+
+        pccm.builder.build_pybind = build_pybind_hip
+        try:
+            return super().build_extension(ext)
+        finally:
+            pccm.builder.build_pybind = build_pybind
+
+
 disable_jit = os.getenv("CUMM_DISABLE_JIT", None)
 
 if disable_jit is not None and disable_jit == "1":
     cmdclass = {
         'upload': UploadCommand,
-        'build_ext': PCCMBuild,
+        'build_ext': HipPCCMBuild if CUMM_HIP_BUILD else PCCMBuild,
     }
     from cumm.csrc.arrayref import ArrayPtr
     from cumm.tensorview_bind import TensorViewBind, AppleMetalImpl
