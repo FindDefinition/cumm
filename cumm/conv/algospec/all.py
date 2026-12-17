@@ -16,19 +16,21 @@ from typing import Dict, List, Optional, Tuple, Type, Union
 
 from cumm.gemm.algospec import GemmAlgo
 
+from .amd import AlgoSpecificAmd
 from .simt import AlgoSpecificSimt
 from .turing import AlgoSpecificTuring
 from .volta import AlgoSpecificVolta
 
 _ALGOSPEC_TYPES = Union[Type[AlgoSpecificSimt], Type[AlgoSpecificVolta],
-                        Type[AlgoSpecificTuring]]
+                        Type[AlgoSpecificTuring], Type[AlgoSpecificAmd]]
 
 ALGO_TO_SPEC: Dict[GemmAlgo, _ALGOSPEC_TYPES] = {
     GemmAlgo.Simt: AlgoSpecificSimt,
     GemmAlgo.SimtDP4A: AlgoSpecificSimt,
     GemmAlgo.Volta: AlgoSpecificVolta,
     GemmAlgo.Turing: AlgoSpecificTuring,
-    GemmAlgo.Ampere: AlgoSpecificTuring
+    GemmAlgo.Ampere: AlgoSpecificTuring,
+    GemmAlgo.AmdMfma: AlgoSpecificAmd,
 }
 
 

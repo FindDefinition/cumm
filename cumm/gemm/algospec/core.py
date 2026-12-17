@@ -25,6 +25,8 @@ class GemmAlgo(enum.Enum):
     Volta = "Volta"
     Turing = "Turing"
     Ampere = "Ampere"
+    # AMD matrix instructions, HIP builds only
+    AmdMfma = "AmdMfma"
 
 
 _GEMM_MIN_ARCH_TO_ALGO: List[Tuple[Tuple[int, int], List[str]]] = [
@@ -33,6 +35,9 @@ _GEMM_MIN_ARCH_TO_ALGO: List[Tuple[Tuple[int, int], List[str]]] = [
     ((7, 0), [GemmAlgo.Volta.value]),
     ((7, 5), [GemmAlgo.Turing.value]),
     ((8, 0), [GemmAlgo.Ampere.value]),
+    # never satisfied by a compute capability: on HIP, use
+    # get_available_algo_str_from_gfx.
+    ((1000, 0), [GemmAlgo.AmdMfma.value]),
 ]
 
 _GEMM_ALGO_TO_MIN_ARCH: Dict[str, Tuple[int, int]] = {}
@@ -56,6 +61,24 @@ def get_available_algo_str_from_arch(arch: Tuple[int, int]):
         arch_cur, algos = _GEMM_MIN_ARCH_TO_ALGO[i]
         if arch >= arch_cur:
             res.extend(algos)
+    return res
+
+
+_AMD_MFMA_GFX = ("gfx90a", "gfx942", "gfx950")
+
+
+def get_available_algo_str_from_gfx(gfx_arch: str) -> List[str]:
+    """kernel families a HIP device can run, by gfx target
+    ("gfx942" or "gfx942:sramecc+:xnack-"). HIP's major/minor numbers
+    collide across targets, so selection on HIP must use this instead of
+    get_available_algo_str_from_arch.
+    """
+    gfx = gfx_arch.split(":")[0]
+    res: List[str] = []
+    if gfx in _AMD_MFMA_GFX:
+        res.append(GemmAlgo.AmdMfma.value)
+    res.extend([GemmAlgo.SimtDP4A.value, GemmAlgo.SimtDP2A.value,
+                GemmAlgo.Simt.value])
     return res
 
 

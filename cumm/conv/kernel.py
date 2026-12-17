@@ -575,7 +575,10 @@ class ConvKernel(GemmComponentBase):
 
         self.warp_count_shape = tile_shape // warp_tile_shape
         self.warp_count = self.warp_count_shape.prod()
-        self.num_threads = self.warp_count * constants.WARP_SIZE
+        # a warp of the AMD matrix families is a whole wavefront
+        self.warp_size = getattr(algo_spec, "warp_size", constants.WARP_SIZE)
+        self.device_guard = getattr(algo_spec, "device_guard", None)
+        self.num_threads = self.warp_count * self.warp_size
         self.partk = self.warp_count_shape[2]
         self.add_param_class("inpitera", self.input_spec.input_iter_a,
                              "InputIteratorA")
@@ -763,7 +766,10 @@ class ConvKernel(GemmComponentBase):
         arch_num = min_arch[0] * 100 + min_arch[1] * 10
         # use __CUDA_ARCH__ macro to reduce binary size
         # TODO this macro can't reduce compile time
-        with code.macro_if_(constants.kernel_body_guard(arch_num)):
+        # lane index the warp-level iterators get (a wavefront lane for the
+        # AMD matrix families)
+        mma_lane = "wave_lane_idx" if self.warp_size != constants.WARP_SIZE else "lane_idx"
+        with code.macro_if_(constants.kernel_body_guard(arch_num, self.device_guard)):
             code.raw(f"""
             constexpr bool kSplitKSerial = {pccm.boolean(self.splitk_serial)};
             extern __shared__ uint8_t SharedStorage[];
@@ -815,9 +821,19 @@ class ConvKernel(GemmComponentBase):
                 thread_idx,
                 block_offset_B);
             """)
+            if self.warp_size != constants.WARP_SIZE:
+                # lane_idx stays the 32-lane index the mask code uses
+                code.raw(f"""
+                int warp_idx = threadIdx.x / {self.warp_size};
+                int wave_lane_idx = threadIdx.x % {self.warp_size};
+                int lane_idx = threadIdx.x % 32;
+                """)
+            else:
+                code.raw(f"""
+                int warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
+                int lane_idx = threadIdx.x % 32;
+                """)
             code.raw(f"""
-            int warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
-            int lane_idx = threadIdx.x % 32;
             int warp_mn =
                 warp_idx % ({self.warp_count_shape[0]} * {self.warp_count_shape[1]});
             int warp_idx_k =
@@ -899,7 +915,7 @@ class ConvKernel(GemmComponentBase):
                     }}
                     """)
             code.raw(f"""
-            Mma mma(gemm_shared_mem, thread_idx, warp_idx_k, warp_m, warp_n, lane_idx);
+            Mma mma(gemm_shared_mem, thread_idx, warp_idx_k, warp_m, warp_n, {mma_lane});
             {self.fragment_c_t} accumulators;
             accumulators.clear();
             """)
@@ -1022,7 +1038,7 @@ class ConvKernel(GemmComponentBase):
                                     thread_idx);
                 """)
             code.raw(
-                f"Output out(out_shared_mem, thread_idx, warp_idx_k, warp_m, warp_n, lane_idx);"
+                f"Output out(out_shared_mem, thread_idx, warp_idx_k, warp_m, warp_n, {mma_lane});"
             )
             if self.splitk_serial:
                 assert not self.int8_inference
@@ -1084,6 +1100,7 @@ class ConvKernel(GemmComponentBase):
                     semaphore.release(lock);
                 }}
                 """)
+        constants.add_hip_target_trap(code, self.device_guard)
         with code.macro_else_():
             code.raw(f"""
             tv::printf2_once("this arch isn't supported!");

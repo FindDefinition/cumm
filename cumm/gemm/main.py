@@ -44,7 +44,8 @@ if TYPE_CHECKING:
     from cumm.conv.main import GemmKernel as ConvKernel
 
 # the families a HIP build generates
-_HIP_GEMM_ALGOS = (GemmAlgo.Simt, GemmAlgo.SimtDP4A, GemmAlgo.SimtDP2A)
+_HIP_GEMM_ALGOS = (GemmAlgo.Simt, GemmAlgo.SimtDP4A, GemmAlgo.SimtDP2A,
+                   GemmAlgo.AmdMfma)
 
 class GemmAlgoParams(object):
     def __init__(
