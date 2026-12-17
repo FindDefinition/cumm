@@ -31,6 +31,7 @@ ALGO_TO_SPEC: Dict[GemmAlgo, _ALGOSPEC_TYPES] = {
     GemmAlgo.Turing: AlgoSpecificTuring,
     GemmAlgo.Ampere: AlgoSpecificTuring,
     GemmAlgo.AmdMfma: AlgoSpecificAmd,
+    GemmAlgo.AmdWmma: AlgoSpecificAmd,
 }
 
 

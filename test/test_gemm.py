@@ -225,6 +225,7 @@ def _device_algos():
 
 
 def _matrix_params(algo):
+    from cumm.gemm import kernel
     from cumm.gemm.algospec.core import TensorOp
     from cumm.gemm.main import (GemmAlgoParams, gen_gemm_params,
                                 gen_shuffle_params)
@@ -245,10 +246,19 @@ def _matrix_params(algo):
     res += gen_shuffle_params((64, 64, 32), (32, 32, 32),
                               ["f16,f16,f16,f32,f32", "bf16,bf16,bf16,f32,f32"],
                               2, algo, top)
+    if algo == kernel.GemmAlgo.AmdWmma:
+        # tile K 64 takes two 32-K steps on gfx1250 (four 16-K steps on
+        # gfx11 and gfx12)
+        for ds, ta, tb in [("f16,f16,f16,f32,f32", False, False),
+                           ("f16,f16,f16,f32,f32", True, True),
+                           ("bf16,bf16,f32,f32,f32", False, True)]:
+            res.append(
+                GemmAlgoParams((64, 64, 64), (32, 32, 64), 2, ds, ta, tb,
+                               False, algo, top))
     return res
 
 
-@pytest.mark.parametrize("algo_name", ["AmdMfma"])
+@pytest.mark.parametrize("algo_name", ["AmdMfma", "AmdWmma"])
 def test_matrix_instruction_kernels(algo_name):
     """the AMD matrix-instruction family the device supports."""
     from cumm.gemm import kernel
@@ -306,7 +316,7 @@ def test_hip_smem_limit():
         GemmMainUnitTest([simt[0], mfma])
 
 
-@pytest.mark.parametrize("algo_name", ["AmdMfma"])
+@pytest.mark.parametrize("algo_name", ["AmdMfma", "AmdWmma"])
 def test_amd_tile_refused(algo_name):
     """AMD tiles the block pipeline or the global load thread maps cannot
     handle are refused when the kernel is generated."""

@@ -30,6 +30,7 @@ ALGO_TO_SPEC = {
     GemmAlgo.Turing: AlgoSpecificTuring,
     GemmAlgo.Ampere: AlgoSpecificTuring,
     GemmAlgo.AmdMfma: AlgoSpecificAmd,
+    GemmAlgo.AmdWmma: AlgoSpecificAmd,
 }  # type: Dict[GemmAlgo, Union[Type[AlgoSpecificSimt], Type[AlgoSpecificVolta], Type[AlgoSpecificTuring]]]
 
 

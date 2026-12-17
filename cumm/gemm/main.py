@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 # the families a HIP build generates
 _HIP_GEMM_ALGOS = (GemmAlgo.Simt, GemmAlgo.SimtDP4A, GemmAlgo.SimtDP2A,
-                   GemmAlgo.AmdMfma)
+                   GemmAlgo.AmdMfma, GemmAlgo.AmdWmma)
 
 class GemmAlgoParams(object):
     def __init__(

@@ -69,6 +69,12 @@ def matrix_conv_params(algo):
     res += gen_gemm_params(ConvFwd, (64, 64, 32), (32, 32, 32), 2,
                            ConvIterAlgo.Optimized, 2, ["f16,f16,f32,f32,f32"],
                            NHWC, NHWC, NHWC, algo, top)
+    if algo == GemmAlgo.AmdWmma:
+        # two 32-K steps per tile on gfx1250
+        res += gen_gemm_params(ConvFwdAndBwdInput, (64, 64, 64), (32, 32, 64),
+                               2, ConvIterAlgo.Optimized, 2,
+                               ["f16,f16,f16,f32,f32"], NHWC, NHWC, NHWC, algo,
+                               top)
     for ds in ["f16,f16,f16,f32,f32", "bf16,bf16,bf16,f32,f32"]:
         res += gen_gemm_params(ConvFwdAndBwdInput, (64, 64, 32), (32, 32, 32),
                                SPARSE_NDIM, ConvIterAlgo.Optimized, 2, ds,
@@ -370,7 +376,7 @@ def test_sparse_conv(simt_lib):
     run_sparse_all(simt_lib, [(32, 64), (48, 40)])
 
 
-@pytest.mark.parametrize("algo_name", ["AmdMfma"])
+@pytest.mark.parametrize("algo_name", ["AmdMfma", "AmdWmma"])
 def test_matrix_instruction_conv(algo_name):
     from cumm.gemm.algospec.core import GemmAlgo
     if algo_name not in _device_algos():
@@ -491,7 +497,7 @@ def test_hip_skips_nvidia_tensor_op():
         assert p.skipped()
 
 
-@pytest.mark.parametrize("algo_name", ["AmdMfma"])
+@pytest.mark.parametrize("algo_name", ["AmdMfma", "AmdWmma"])
 def test_amd_tile_refused(algo_name):
     """AMD conv tiles whose global load thread map leaves part of the tile
     unloaded are refused when the kernel is generated."""

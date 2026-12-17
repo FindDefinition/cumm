@@ -352,7 +352,7 @@ TENSORVIEW_HIP_SHIM_PATH = str(Path(TENSORVIEW_INCLUDE_PATH) / "tensorview" / "h
 
 _HIP_ALL_ARCHS = [
     "gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102", "gfx1151",
-    "gfx1200", "gfx1201"
+    "gfx1200", "gfx1201", "gfx1250"
 ]
 
 
@@ -360,7 +360,7 @@ def hip_arch_to_cc(arch: str) -> Tuple[int, int]:
     """major/minor that HIP reports for a gfx target (gfx942 -> (9, 4)).
     Several targets share a value, so never select kernels by it.
     """
-    num = arch[3:]
+    num = arch[3:].split("-")[0]
     return (int(num[:-2]), int(num[-2], 16))
 
 
@@ -417,7 +417,7 @@ def get_hip_archs() -> List[str]:
         for a in archs:
             a = a.strip().split(":")[0]
             if a and a not in res:
-                assert re.match(r"^gfx[0-9a-f]+$", a), f"invalid gfx target {a}"
+                assert re.match(r"^gfx[0-9a-f]+(-strict)?$", a), f"invalid gfx target {a}"
                 res.append(a)
         return res
     archs = _detect_hip_archs()
