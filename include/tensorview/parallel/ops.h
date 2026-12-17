@@ -146,7 +146,7 @@ template <typename T> TV_DEVICE_INLINE T atomicAggIncCuda(TV_METAL_DEVICE T *ctr
 #ifdef TV_CUDA_CC
   namespace cg = cooperative_groups;
   auto g = cg::coalesced_threads();
-  T warp_res;
+  T warp_res = T(0);
   if (g.thread_rank() == 0)
     warp_res = atomicAdd(ctr, T(g.size()));
   return g.shfl(warp_res, 0) + g.thread_rank();
