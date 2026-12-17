@@ -282,7 +282,9 @@ class ConvParams(pccm.ParameterizedClass):
         new_obj.out_params_ = self.out_params.python_ctor(n)
         return new_obj
 
-    @pccm.cuda.constructor(host=True, device=True)
+    # inline on HIP: for runtime compilation pccm emits the out-of-line
+    # form inside the class with a qualified name, which clang rejects.
+    @pccm.cuda.constructor(host=True, device=True, inline=CUMM_HIP_BUILD)
     def ctor(self):
         code = pccm.code()
         code.arg("problem", "ConvProblem")
@@ -517,6 +519,10 @@ class ConvKernel(GemmComponentBase):
         self.nvrtc_compile = nvrtc_compile
         self.need_source = need_source
         self.nvrtc_mode = nvrtc_mode
+        if CUMM_HIP_BUILD and nvrtc_mode == NVRTCMode.DynamicParallism:
+            raise NotImplementedError(
+                "NVRTCMode.DynamicParallism needs device-side kernel launch, "
+                "which HIP doesn't have. use ConstantMemory or KernelAndCPU.")
         self.is_nvrtc = nvrtc_mode != NVRTCMode.Disabled
         self.int8_inference = int8_inference
         if int8_inference:

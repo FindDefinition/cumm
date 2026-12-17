@@ -85,7 +85,7 @@ It's recommend to build Linux packages in [official build docker](https://github
 
 ### Build for AMD GPUs (ROCm)
 
-cumm builds for ROCm on Linux when ```nvcc``` isn't found and a ROCm installation is: the ROCm SDK installed from pip (```rocm[libraries,devel]```, see [TheRock releases](https://github.com/ROCm/TheRock/blob/main/RELEASES.md)), ```ROCM_PATH```, or ```/opt/rocm```. Set ```CUMM_ROCM=1``` to build for ROCm on a machine that also has CUDA, or ```CUMM_ROCM=0``` to build CPU-only on a ROCm machine. Kernels are built for the GPUs of the build machine; set ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942```, ```gfx90a;gfx942;gfx1100``` or ```all```) to choose the targets. A wheel built with the ROCm SDK installed from pip requires the ROCm runtime packages of its ROCm release (```cumm-rocm102``` requires ```rocm[libraries]==10.2.*```), so installing it from the package index of that release brings them (a wheel built from any other ROCm installation requires no ROCm package); building cumm needs ```rocm[devel]```.
+cumm builds for ROCm on Linux when ```nvcc``` isn't found and a ROCm installation is: the ROCm SDK installed from pip (```rocm[libraries,devel]```, see [TheRock releases](https://github.com/ROCm/TheRock/blob/main/RELEASES.md)), ```ROCM_PATH```, or ```/opt/rocm```. Set ```CUMM_ROCM=1``` to build for ROCm on a machine that also has CUDA, or ```CUMM_ROCM=0``` to build CPU-only on a ROCm machine. Kernels are built for the GPUs of the build machine; set ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942```, ```gfx90a;gfx942;gfx1100``` or ```all```) to choose the targets. Runtime-compiled kernels (hipRTC) need the system C++ standard library headers, which build-essential installs. An installed ROCm wheel compiles kernels at run time with the ROCm runtime packages alone (```rocm[libraries]```), and a wheel built with the ROCm SDK installed from pip requires those of its ROCm release (```cumm-rocm102``` requires ```rocm[libraries]==10.2.*```), so installing it from the package index of that release brings them (a wheel built from any other ROCm installation requires no ROCm package); building cumm, or kernels ahead of time, needs ```rocm[devel]```. hipRTC compiles against the HIP headers of the ROCm runtime cumm is linked to; headers from ```ROCM_PATH``` or another ROCm installation are used only when their HIP version is the runtime's.
 
 fp16 and bf16 GEMM and convolution kernels (fp32 accumulation) have two families that use AMD matrix instructions; the SIMT kernels cover the other types and GPUs:
 
@@ -109,7 +109,7 @@ On ROCm, choose kernels with ```cumm.gemm.algospec.core.get_available_algo_str_f
 
 A ROCm build is named after the ROCm major and minor version it was built with, for example ```cumm-rocm102``` for ROCm 10.2. When the ROCm SDK is installed from pip, importing a ROCm wheel loads its HIP runtime and checks that its version is the one the wheel was built with.
 
-GPU tests: ```pip install pytest```, ```pytest test/test_gemm.py test/test_conv.py test/test_tensorview_gpu.py```
+GPU tests: ```pip install pytest```, ```pytest test/test_gemm.py test/test_conv.py test/test_tensorview_gpu.py test/test_nvrtc_gemm.py```
 
 ## Contributers
 

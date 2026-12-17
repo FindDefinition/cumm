@@ -807,6 +807,22 @@ class TensorViewBind(pccm.Class, pccm.pybind.PybindClassMixin):
     return std::make_tuple(-1, -1);
 #endif
   }, py::arg("index") = -1); 
+  m.def("get_device_arch", [](int index){
+#if defined(TV_HARDWARE_ACC_CUDA)
+    if (index == -1){
+      checkCudaErrors(cudaGetDevice(&index));
+    }
+    cudaDeviceProp prop;
+    checkCudaErrors(cudaGetDeviceProperties(&prop, index));
+#if defined(__HIP_PLATFORM_AMD__)
+    return std::string(prop.gcnArchName);
+#else
+    return "sm_" + std::to_string(prop.major) + std::to_string(prop.minor);
+#endif
+#else 
+    return std::string();
+#endif
+  }, py::arg("index") = -1); 
 
   m.def("from_numpy", [](py::array arr){
     return tv::array2tensor(arr);

@@ -16,6 +16,7 @@ import importlib.util
 import os
 import re
 import sys
+import warnings
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -100,6 +101,8 @@ CUMM_ROCM_PATH: Optional[Path] = None
 CUMM_ROCM_BUILD_VERSION: Optional[Tuple[int, int]] = None
 # a HIP build uses the ROCm SDK installed from pip (rocm[devel])
 CUMM_ROCM_FROM_PIP_SDK = False
+# gfx targets a ROCm wheel was built for
+CUMM_ROCM_PREBUILT_ARCHS: List[str] = []
 if TENSORVIEW_IS_CUDA_PREBUILT:
     CUMM_CPU_ONLY_BUILD = False 
 elif TENSORVIEW_IS_ROCM_PREBUILT:
@@ -107,9 +110,16 @@ elif TENSORVIEW_IS_ROCM_PREBUILT:
     CUMM_HIP_BUILD = True
     CUMM_ROCM_PATH = _find_rocm_root()
     _marker_lines = (PACKAGE_ROOT / ROCM_PREBUILT_MARKER).read_text().split("\n")
+    CUMM_ROCM_PREBUILT_ARCHS = _marker_lines[0].split()
     if len(_marker_lines) > 1 and re.match(r"^\d+\.\d+$", _marker_lines[1].strip()):
         _major, _minor = _marker_lines[1].strip().split(".")
         CUMM_ROCM_BUILD_VERSION = (int(_major), int(_minor))
+    if (CUMM_ROCM_PATH is not None and CUMM_ROCM_BUILD_VERSION is not None
+            and _read_rocm_version(CUMM_ROCM_PATH) != CUMM_ROCM_BUILD_VERSION):
+        warnings.warn(
+            "ignoring the ROCm installation at {}: this cumm was built with "
+            "ROCm {}.{}".format(CUMM_ROCM_PATH, *CUMM_ROCM_BUILD_VERSION))
+        CUMM_ROCM_PATH = None
 else:
     _has_nvcc = False
     if _CUMM_ROCM_ENV != "1":

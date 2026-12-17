@@ -513,6 +513,10 @@ def get_compute_capability(index: int = -1) -> Tuple[int, int]:
     ...
 
 
+def get_device_arch(index: int = -1) -> str:
+    ...
+
+
 def is_cpu_only() -> bool:
     ...
 

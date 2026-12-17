@@ -149,7 +149,7 @@ TV_HOST_DEVICE_INLINE void printf2(Ts... args) {
 
 template <char Sep = ' ', unsigned Tx = 0, class... Ts>
 TV_HOST_DEVICE_INLINE void printf2_once(Ts... args) {
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   if ((threadIdx.x == Tx && threadIdx.y == 0 && threadIdx.z == 0 &&
        blockIdx.x == 0 && blockIdx.y == 0))
     printf2<Sep>(args...);
@@ -160,7 +160,7 @@ TV_HOST_DEVICE_INLINE void printf2_once(Ts... args) {
 
 template <char Sep = ' ', class... Ts>
 TV_HOST_DEVICE_INLINE void printf2_block_once(Ts... args) {
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   if ((blockIdx.x == 0 && blockIdx.y == 0))
     printf2<Sep>(args...);
 #else
@@ -170,7 +170,7 @@ TV_HOST_DEVICE_INLINE void printf2_block_once(Ts... args) {
 
 template <char Sep = ' ', class... Ts>
 TV_HOST_DEVICE_INLINE void printf2_thread_once(Ts... args) {
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   if ((threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0))
     printf2<Sep>(args...);
 #else
@@ -220,7 +220,7 @@ TV_HOST_DEVICE_INLINE void printf2_array(T const (&arg)[N], Ts &&...args) {
 
 template <char Sep = ' ', unsigned Tx = 0, class... Ts>
 TV_HOST_DEVICE_INLINE void printf2_array_once(Ts &&...args) {
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   if ((threadIdx.x == Tx && threadIdx.y == 0 && threadIdx.z == 0 &&
        blockIdx.x == 0 && blockIdx.y == 0))
     printf2_array(args...);
@@ -233,7 +233,7 @@ template <char Sep = ' ', class... Ts>
 TV_HOST_DEVICE_INLINE void printf2_array_block_once(Ts &&...args) {
   // this function should only be used for cuda code. host code
   // should use tv::ssprint.
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   if ((blockIdx.x == 0 && blockIdx.y == 0))
     printf2_array(args...);
 #else

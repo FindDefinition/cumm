@@ -15,8 +15,6 @@
 #define nvrtcGetProgramLogSize hiprtcGetProgramLogSize
 #define nvrtcGetProgramLog hiprtcGetProgramLog
 #define nvrtcGetLoweredName hiprtcGetLoweredName
-// No PTX or CUBIN on HIP: both serialized forms hold the code object.
-#define nvrtcGetPTXSize hiprtcGetCodeSize
-#define nvrtcGetPTX hiprtcGetCode
+// No CUBIN on HIP: the cubin form holds the code object. There is no PTX.
 #define nvrtcGetCUBINSize hiprtcGetCodeSize
 #define nvrtcGetCUBIN hiprtcGetCode

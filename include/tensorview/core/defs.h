@@ -16,11 +16,12 @@
 // #include <cstdint>
 // #include <cstddef>
 #if defined(__HIPCC_RTC__)
+#include "../hip/compat.h"
 #define TV_CUDA_CC
 #define TV_CUDA_RTC
 #define TV_PARALLEL_RTC
 #define TV_ASSERT(expr) assert(expr)
-#define TV_HOST_DEVICE_INLINE __forceinline__ __device__
+#define TV_HOST_DEVICE_INLINE __forceinline__ __device__ __host__
 #define TV_DEVICE_INLINE __forceinline__ __device__
 #define TV_HOST_DEVICE __device__ __host__
 #define TV_DEVICE __device__

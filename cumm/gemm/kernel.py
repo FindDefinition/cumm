@@ -24,7 +24,7 @@ from cumm import tensorview as tv
 from cumm.common import (GemmBasic, GemmBasicKernel, TensorView,
                          TensorViewKernel, TensorViewNVRTC,
                          TensorViewNVRTCKernel, GemmKernelFlags)
-from cumm.constants import (CUTLASS_DEBUG, CUTLASS_INPUT_ITER, CUTLASS_MODE,
+from cumm.constants import (CUMM_HIP_BUILD, CUTLASS_DEBUG, CUTLASS_INPUT_ITER, CUTLASS_MODE,
                             CUTLASS_OUTPUT_ITER, CUTLASS_SMEM_WARP_ITER)
 from cumm.core_cc.csrc.arrayref import ArrayPtr
 from cumm.gemm import (constants, layout, mask_iters, out_iters, thread_map,
@@ -426,6 +426,10 @@ class GemmKernel(GemmComponentBase):
         self.is_nvrtc = nvrtc_mode != NVRTCMode.Disabled
         self.nvrtc_mode = nvrtc_mode
         self.async_kernel = async_kernel
+        if CUMM_HIP_BUILD and nvrtc_mode == NVRTCMode.DynamicParallism:
+            raise NotImplementedError(
+                "NVRTCMode.DynamicParallism needs device-side kernel launch, "
+                "which HIP doesn't have. use ConstantMemory or KernelAndCPU.")
         self.split_d_params = split_d_params
         transpose_gemm = trans_c
         if transpose_gemm:

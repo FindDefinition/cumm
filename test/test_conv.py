@@ -388,6 +388,125 @@ def test_matrix_instruction_conv(algo_name):
     run_sparse_all(lib, [(32, 64), (64, 48)])
 
 
+def _rtc_conv_desp(ker):
+    """the descriptor a prebuilt module's get_all_conv_algo_desp gives a
+    kernel, for launching it runtime-compiled without a prebuilt module."""
+    from cumm import tensorview as tv
+    p = ker.problem
+    d = tv.gemm.ConvAlgoDesp(p.ndim, tv.gemm.ConvOpType(p.op_type.value))
+    d.dtype_a, d.dtype_b, d.dtype_c = (ker.dtype_a.tv_dtype,
+                                       ker.dtype_b.tv_dtype,
+                                       ker.dtype_c.tv_dtype)
+    d.dacc, d.dcomp = ker.dtype_acc.tv_dtype, ker.dtype_comp.tv_dtype
+    d.trans_a, d.trans_b, d.trans_c = ker.trans_a, ker.trans_b, ker.trans_c
+    d.tile_shape = list(ker.tile_shape)
+    d.warp_tile_shape = list(ker.warp_tile_shape)
+    d.tensorop = list(ker.tensorop) if ker.tensorop is not None else [-1] * 3
+    d.num_stage = ker.num_stage
+    d.algo = ker.algo.value
+    d.split_k_serial_ = ker.splitk_serial
+    d.split_k_parallel_ = ker.splitk_parallel
+    d.shuffle_type = tv.gemm.ShuffleStrideType(ker.shuffle_stride.value)
+    d.element_per_access_a = ker.input_spec.input_iter_a.element_per_acc
+    d.element_per_access_b = ker.input_spec.input_iter_b.element_per_acc
+    d.element_per_access_c = ker.output_spec.out_iter.element_per_acc
+    d.access_per_vector = ker.access_per_vector
+    d.min_arch = ker.min_arch() or (0, 0)
+    d.iter_algo = tv.gemm.ConvIterAlgo(ker.iter_algo.value)
+    d.layout_i = tv.gemm.ConvLayoutType(p.layout_desp_input.layout_type.value)
+    d.layout_w = tv.gemm.ConvLayoutType(p.layout_desp_weight.layout_type.value)
+    d.layout_o = tv.gemm.ConvLayoutType(p.layout_desp_output.layout_type.value)
+    d.interleave_i = p.layout_desp_input.interleave
+    d.interleave_w = p.layout_desp_weight.interleave
+    d.interleave_o = p.layout_desp_output.interleave
+    d.mask_sparse = ker.mask_sparse
+    d.increment_k_first = ker.increment_k_first
+    d.is_int8_inference = ker.int8_inference
+    d.dynamic_mask = ker.dynamic_mask
+    assert str(d) == ker.get_algo_name(), (str(d), ker.get_algo_name())
+    return d
+
+
+def _rtc_sparse_fwd_params():
+    """the sparse forward kernels compiled at run time: SIMT f32 and the
+    device's matrix-instruction family f16."""
+    from cumm.conv.bases import ConvOpType
+    from cumm.gemm.algospec.core import GemmAlgo
+    res = [p for p in simt_conv_params()
+           if p.mask_sparse and p.op_type == ConvOpType.kForward and
+           p.dtype_a.shortcut() == "f32"][:1]
+    for algo in ("AmdMfma", "AmdWmma"):
+        if algo in _device_algos():
+            res += [p for p in matrix_conv_params(GemmAlgo(algo))
+                    if p.mask_sparse and p.op_type == ConvOpType.kForward and
+                    p.dtype_a.shortcut() == "f16"][:1]
+    return res
+
+
+@pytest.mark.parametrize("mode_name", ["ConstantMemory", "KernelAndCPU"])
+def test_sparse_conv_nvrtc(mode_name):
+    """the sparse forward kernel compiled at run time (NVRTC or hipRTC)."""
+    from cumm import dtypes
+    from cumm import tensorview as tv
+    from cumm.conv.main import gen_gemm_kernels
+    from cumm.gemm.constants import NVRTCConstants, NVRTCMode
+    from cumm.nvrtc import CummNVRTCModule
+    mode = NVRTCMode[mode_name]
+    for params in _rtc_sparse_fwd_params():
+        ker = gen_gemm_kernels(params, nvrtc_mode=mode)
+        ker.namespace = "rtc_conv"
+        custom_names = []
+        if mode == NVRTCMode.ConstantMemory:
+            custom_names = [f"&rtc_conv::{NVRTCConstants.CONSTANT_PARAM_KEY}"]
+        mod = CummNVRTCModule([ker], custom_names=custom_names)
+        mod.load()
+        desp = _rtc_conv_desp(ker)
+        di, dw, do, _ = _dtypes(desp)
+        rng = np.random.default_rng(5)
+        num_points = 2000
+        pair = _subm_pairs(rng, num_points, 20, SPARSE_NDIM)
+        kv = pair.shape[0]
+        mask, argsort = _sorted_masks(pair)
+        c, k = 32, 64
+        x = gen_data(rng, [num_points, c], di)
+        w = gen_data(rng, [k, kv, c], dw)
+        ref = np.zeros([num_points, k])
+        for kk in range(kv):
+            valid = pair[kk] >= 0
+            ref[valid] += x[pair[kk][valid]].astype(np.float64) @ w[:, kk].T.astype(np.float64)
+        o_tv = zeros_tv([num_points, k], do)
+        mask_out = tv.zeros([(num_points + desp.tile_shape[0] - 1) // desp.tile_shape[0]],
+                            tv.uint32, 0)
+        p = tv.gemm.ConvParams(SPARSE_NDIM, desp.op_type)
+        p.conv_algo_desp = desp
+        p.input, p.weight, p.output = to_tv(x, di), to_tv(w, dw), o_tv
+        p.mask = tv.from_numpy(mask).cuda()
+        p.mask_argsort = tv.from_numpy(argsort).cuda()
+        p.indices = tv.from_numpy(pair).cuda()
+        p.mask_output = mask_out
+        p.mask_filter = 0xffffffff
+        p.mask_width = desp.tile_shape[0]
+        p.beta = 0.0
+        nv = tv.gemm.NVRTCParams()
+        nv.cumodule = mod.get_cpp_object()
+        nv.mode = mode.value
+        nv.num_threads = ker.num_threads
+        nv.smem_size = ker.smem_size
+        nv.kernel_name = mod.get_lowered_name("rtc_conv::conv_kernel")
+        nv.init_kernel_name = mod.get_lowered_name("rtc_conv::nvrtc_kernel_cpu_out")
+        nv.param_size = mod.const_values[f"rtc_conv::{NVRTCConstants.SIZEOF_KEY}"]
+        nv.param_storage = tv.empty([nv.param_size], tv.uint8, 0)
+        if mode == NVRTCMode.KernelAndCPU:
+            nv.param_storage_cpu = tv.empty([nv.param_size], tv.uint8, -1,
+                                            pinned=True)
+        else:
+            nv.constant_name = mod.get_lowered_name(
+                f"&rtc_conv::{NVRTCConstants.CONSTANT_PARAM_KEY}")
+        p.nvrtc_params = nv
+        tv.gemm.run_nvrtc_conv_kernel(p)
+        _check(desp, from_tv(o_tv, do).astype(np.float64), c * kv, ref)
+
+
 def test_int8_inference_conv():
     """int8 forward conv with the per-channel scale and bias epilogue: the
     results round to nearest even and saturate. The scalar epilogue clamps

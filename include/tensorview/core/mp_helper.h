@@ -29,7 +29,7 @@
 #ifdef __APPLE__
 #include "nvrtc_std.h"
 #else 
-#include "nvrtc_std.h"
+#include "rtc_std.h"
 #endif
 #else
 #include "cc17.h"

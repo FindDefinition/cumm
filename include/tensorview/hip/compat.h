@@ -13,9 +13,9 @@
 
 #if !defined(__HIPCC_RTC__)
 #include <hip/hip_runtime.h>
+#endif
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
-#endif
 
 #if !defined(__HIPCC_RTC__)
 

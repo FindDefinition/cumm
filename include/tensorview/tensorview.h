@@ -21,7 +21,7 @@
 #include "core/defs.h"
 
 #ifdef TV_PARALLEL_RTC
-#include <tensorview/core/nvrtc_std.h>
+#include <tensorview/core/rtc_std.h>
 #else
 
 #include "common.h"
@@ -40,7 +40,7 @@
 #if defined(TV_HARDWARE_ACC_CUDA)
 
 #include <cuda_fp16.h>
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -53,7 +53,7 @@
 namespace tv {
 
 #if defined(TV_HARDWARE_ACC_CUDA)
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 
 struct GPU {
   GPU(cudaStream_t s = 0) : mStream(s) {}
@@ -157,7 +157,7 @@ struct ShapeBase : public vecarray<Tindex, MaxDim> {
     }
     this->size_ = shape.ndim();
   }
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
   template <typename Iterator, typename = detail::_RequireInputIter<Iterator>>
   ShapeBase(Iterator first, Iterator last)
       : vecarray<Tindex, MaxDim>(first, last) {}
@@ -275,7 +275,7 @@ struct ShapeBase : public vecarray<Tindex, MaxDim> {
 };
 
 using Shape = ShapeBase<TV_MAX_DIM, TV_GLOBAL_INDEX>;
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 
 template <class... Inds>
 TV_HOST_DEVICE_INLINE unsigned rowArrayIdx(std::vector<TV_GLOBAL_INDEX> &shape,
@@ -886,7 +886,7 @@ struct TensorView {
   }
   TV_HOST_DEVICE_INLINE size_t size() const { return shape_.size(); }
 
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
   template <typename Os>
   std::string repr(Os &ss, int limit = 1000, int limit_axis = 6) const {
     if (empty())
@@ -972,7 +972,7 @@ protected:
   tv_shape_t shape_;
   tv_shape_t stride_;
 };
-#ifndef __CUDACC_RTC__
+#if !defined(__CUDACC_RTC__) && !defined(__HIPCC_RTC__)
 
 template <typename T> TensorView<T> vector2tv(std::vector<T> &arr) {
   return TensorView<T>(arr.data(), {arr.size()});

@@ -1,6 +1,7 @@
 import dataclasses
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import traceback
 from typing import Any, ContextManager, Dict, List, Optional, Sequence, Set, Tuple, Union, TYPE_CHECKING
@@ -19,6 +20,8 @@ import ctypes
 from cumm import PACKAGE_ROOT
 from cumm import tensorview as tv
 from cumm.common import TensorViewKernel, _get_cuda_include_lib
+from cumm.common import _get_hip_include_lib, get_hiprtc_hip_include
+from cumm.constants import CUMM_HIP_BUILD
 from cumm.core_cc.tensorview_bind import Tensor
 import numpy as np
 from pccm.builder.inliner import PCCM_INLINE_CLASS_NAME, PCCM_INLINE_NAMESPACE
@@ -33,6 +36,9 @@ if compat.InWindows:
 
 
 def get_cudadevrt_path():
+    if CUMM_HIP_BUILD:
+        # HIP has no device runtime library to link
+        return None
     _, lib64 = _get_cuda_include_lib()
     _cudadevrt_path_candidates = [
         PACKAGE_ROOT / "lib" / _cudadevrt_libname,  # pip package
@@ -44,10 +50,27 @@ def get_cudadevrt_path():
     return None
 
 
+def _find_llvm_cxxfilt() -> Optional[str]:
+    from cumm.constants import CUMM_ROCM_PATH
+    exe = "llvm-cxxfilt.exe" if compat.InWindows else "llvm-cxxfilt"
+    if CUMM_ROCM_PATH is not None:
+        for d in ["lib/llvm/bin", "llvm/bin", "bin"]:
+            path = CUMM_ROCM_PATH / d / exe
+            if path.exists():
+                return str(path)
+    return shutil.which(exe)
+
+
 def cufilt(name: str):
     res = tv.cufilt(name)
     if res:
         return res
+    elif CUMM_HIP_BUILD:
+        # there is no cu++filt on a ROCm machine
+        cxxfilt = _find_llvm_cxxfilt()
+        if cxxfilt is None:
+            raise RuntimeError(f"can't demangle {name}: llvm-cxxfilt not found")
+        return subprocess.check_output([cxxfilt, name]).decode("utf-8").strip()
     else:
         # if fail, use cu++filt.
         # in windows, gcc-style demangle isn't available.
@@ -151,6 +174,55 @@ def compile_bitcode(engine, llvm_bitcode):
     return mod
 
 
+def _get_hip_device_arch() -> str:
+    """gfx target of the current device, without feature suffixes."""
+    return tv.get_device_arch().split(":")[0]
+
+
+def _code_object_int_constants(image: bytes) -> Dict[str, int]:
+    """initial values of the 4 and 8 byte global variables of an AMDGPU code
+    object (ELF64), keyed by demangled name. This is what the PTX parsing
+    above extracts on CUDA (kSizeOfParams and the like).
+    """
+    import struct
+    res: Dict[str, int] = {}
+    if image[:4] != b"\x7fELF" or image[4] != 2:
+        return res
+    shoff, = struct.unpack_from("<Q", image, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", image, 0x3a)
+    sections = []
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        name, stype, flags, addr, offset, size, link, info, align, entsize = struct.unpack_from(
+            "<IIQQQQIIQQ", image, off)
+        sections.append((stype, addr, offset, size, link, entsize))
+    SHT_PROGBITS, SHT_SYMTAB = 1, 2
+    for stype, _, offset, size, link, entsize in sections:
+        if stype != SHT_SYMTAB or entsize == 0:
+            continue
+        strtab = sections[link]
+        for j in range(size // entsize):
+            st_name, st_info, _, st_shndx, st_value, st_size = struct.unpack_from(
+                "<IBBHQQ", image, offset + j * entsize)
+            if (st_info & 0xf) != 1 or st_size not in (4, 8):  # STT_OBJECT
+                continue
+            if st_shndx == 0 or st_shndx >= len(sections):
+                continue
+            sec = sections[st_shndx]
+            if sec[0] != SHT_PROGBITS:
+                continue
+            name_start = strtab[2] + st_name
+            name_end = image.index(b"\0", name_start)
+            mangled = image[name_start:name_end].decode("utf-8")
+            data_off = sec[2] + st_value - sec[1]
+            value = int.from_bytes(image[data_off:data_off + st_size],
+                                   "little", signed=True)
+            name = cufilt(mangled) if mangled.startswith("_Z") else mangled
+            if name:
+                res[name] = value
+    return res
+
+
 @dataclasses.dataclass
 class NVRTCModuleParams:
     code: str
@@ -232,6 +304,15 @@ def create_nvrtc_code(cus: List[pccm.Class],
                 opts.extend(global_cflags["clang++"])
             if "nvcc" in local_cflags:
                 opts.extend(local_cflags["nvcc"])
+        elif CUMM_HIP_BUILD:
+            # hipRTC takes clang options: the device's gfx target and the
+            # macros of the HIP kernel flags (-x hip and the like are not
+            # accepted).
+            opts.append(f"--offload-arch={_get_hip_device_arch()}")
+            for flags in (global_cflags, local_cflags):
+                for flag in flags.get("clang++", []):
+                    if flag.startswith("-D") and flag not in opts:
+                        opts.append(flag)
         else:
             if add_arch_flag:
                 # if we use CummNVRTCModule to compile ptx for optix, 
@@ -257,13 +338,22 @@ def create_nvrtc_code(cus: List[pccm.Class],
     
     opts = _unique_list_keep_order(opts)
     includes: List[str] = []
-    for inc in extern_build_meta.get_global_includes():
-        opts.append("-I")
-        opts.append(str(inc))
-        includes.append(str(inc))
-    for inc in extern_build_meta.get_local_includes():
-        opts.append("-I")
-        opts.append(str(inc))
+    all_includes = [*extern_build_meta.get_global_includes(),
+                    *extern_build_meta.get_local_includes()]
+    if CUMM_HIP_BUILD and not cpu_code:
+        # hipRTC takes the HIP headers of the runtime cumm uses, not those of
+        # the ROCm root the kernel flags carry
+        hip_includes = [str(p) for p in _get_hip_include_lib()[0]]
+        all_includes = [inc for inc in all_includes
+                        if str(inc) not in hip_includes]
+        all_includes = [*hip_includes[:1], str(get_hiprtc_hip_include()),
+                        *all_includes]
+    for inc in all_includes:
+        if CUMM_HIP_BUILD and not cpu_code:
+            opts.append(f"-I{inc}")
+        else:
+            opts.append("-I")
+            opts.append(str(inc))
         includes.append(str(inc))
     # name_exprs = list(name_to_meta.keys())
     if custom_names is not None:
@@ -301,8 +391,14 @@ class CummNVRTCModuleBase(tv.NVRTCModule):
                          cudadevrt_path=cudadevrt_path)
         self.code = code
         self.params = params
-        # extract meta data from ptx
         self.kernel_metas = list(name_to_meta.values())
+        if CUMM_HIP_BUILD:
+            # no PTX on HIP: read the constants from the code object
+            code_object = self.program.cubin()
+            self.const_values = _code_object_int_constants(
+                code_object.numpy_view().tobytes())
+            return
+        # extract meta data from ptx
         ptx = self.program.ptx()
         const_values: Dict[str, int] = {}
         for line in ptx.split("\n"):

@@ -222,12 +222,17 @@ public:
       TV_ASSERT_RT_ERR(!ptx_.empty(), "PTX is empty!!!");
       return ptx_;
     }
+#if defined(__HIP_PLATFORM_AMD__)
+    TV_THROW_RT_ERR("PTX is not available on HIP, use cubin() for the code "
+                    "object");
+#else
     size_t ptxSize;
     TV_NVRTC_SAFE_CALL(nvrtcGetPTXSize(prog_, &ptxSize));
     std::string ptx(ptxSize, '0');
     TV_NVRTC_SAFE_CALL(nvrtcGetPTX(prog_, &ptx[0]));
 
     return ptx;
+#endif
 #else
     return "";
 #endif
@@ -238,7 +243,7 @@ public:
       return cubin_;
     }
 #if defined(TV_HARDWARE_ACC_CUDA)
-#if (CUDA_VERSION < 11000)
+#if (CUDA_VERSION < 11000) && !defined(__HIP_PLATFORM_AMD__)
     TV_THROW_RT_ERR("cubin not implemented for CUDA < 11");
 #else 
     if (prog_ == nullptr) {
