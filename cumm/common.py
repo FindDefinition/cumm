@@ -25,7 +25,7 @@ import pccm
 from ccimport import compat
 
 from cumm.constants import CUMM_APPLE_METAL_CPP_ROOT, CUMM_CPU_ONLY_BUILD, TENSORVIEW_LIBCUDACXX_PATH, TENSORVIEW_INCLUDE_PATH
-from cumm.constants import CUMM_HIP_BUILD, CUMM_ROCM_PATH
+from cumm.constants import CUMM_DISABLE_JIT, CUMM_HIP_BUILD, CUMM_ROCM_PATH
 from cumm.constants import PACKAGE_ROOT
 
 def get_executable_path(executable: str) -> str:
@@ -518,7 +518,9 @@ class CUDALibs(pccm.Class):
             if CUMM_HIP_BUILD:
                 self.build_meta.libraries.extend(["amdhip64"])
                 self.build_meta.libpaths.append(lib64)
-                if not compat.InWindows:
+                if not compat.InWindows and not CUMM_DISABLE_JIT:
+                    # local builds find the ROCm runtime through a run path;
+                    # wheels (CUMM_DISABLE_JIT=1) preload it in cumm/__init__.py
                     self.build_meta.add_ldflags("g++,clang++", f"-Wl,-rpath,{lib64}")
                 return
             cudart_lib_name = "cudart"

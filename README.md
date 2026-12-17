@@ -83,6 +83,34 @@ It's recommend to build Linux packages in [official build docker](https://github
 4. run ```$Env:CUMM_DISABLE_JIT = "1"```
 5. run ```python setup.py bdist_wheel```+```pip install dists/xxx.whl```
 
+### Build for AMD GPUs (ROCm)
+
+cumm builds for ROCm on Linux when ```nvcc``` isn't found and a ROCm installation is: the ROCm SDK installed from pip (```rocm[libraries,devel]```, see [TheRock releases](https://github.com/ROCm/TheRock/blob/main/RELEASES.md)), ```ROCM_PATH```, or ```/opt/rocm```. Set ```CUMM_ROCM=1``` to build for ROCm on a machine that also has CUDA, or ```CUMM_ROCM=0``` to build CPU-only on a ROCm machine. Kernels are built for the GPUs of the build machine; set ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942```, ```gfx90a;gfx942;gfx1100``` or ```all```) to choose the targets. A wheel built with the ROCm SDK installed from pip requires the ROCm runtime packages of its ROCm release (```cumm-rocm102``` requires ```rocm[libraries]==10.2.*```), so installing it from the package index of that release brings them (a wheel built from any other ROCm installation requires no ROCm package); building cumm needs ```rocm[devel]```.
+
+fp16 and bf16 GEMM and convolution kernels (fp32 accumulation) have two families that use AMD matrix instructions; the SIMT kernels cover the other types and GPUs:
+
+* ```AmdMfma```, for CDNA GPUs (gfx90a, gfx942, gfx950). Tested on gfx90a, gfx942 and gfx950.
+* ```AmdWmma```, for GPUs with WMMA instructions (gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201, gfx1250, gfx1250-strict). Tested on gfx1100, gfx1201 and gfx1250.
+
+On ROCm, choose kernels with ```cumm.gemm.algospec.core.get_available_algo_str_from_gfx(tv.get_device_arch())```: the major/minor numbers HIP reports are shared by several gfx targets.
+
+#### Linux, development (JIT)
+
+0. uninstall cumm installed by pip. you must ensure no "cumm" exists in ```pip list | grep cumm```
+1. install build-essential, install the ROCm SDK and the device package of each GPU target from the ROCm package index, for example ```pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==10.2.*" rocm-sdk-device-gfx942```
+2. ```git clone https://github.com/FindDefinition/cumm```, ```cd ./cumm```, ```pip install -e .```
+3. in python, ```import cumm``` and wait for build finish.
+
+#### Linux, wheel
+
+1. install build-essential, install the ROCm SDK as above
+2. run ```export CUMM_DISABLE_JIT="1"``` and ```export CUMM_HIP_ARCH_LIST="gfx90a;gfx942;gfx950;gfx1100;gfx1201"```
+3. run ```python setup.py bdist_wheel```+```pip install dists/xxx.whl```
+
+A ROCm build is named after the ROCm major and minor version it was built with, for example ```cumm-rocm102``` for ROCm 10.2. When the ROCm SDK is installed from pip, importing a ROCm wheel loads its HIP runtime and checks that its version is the one the wheel was built with.
+
+GPU tests: ```pip install pytest```, ```pytest test/test_gemm.py test/test_conv.py test/test_tensorview_gpu.py```
+
 ## Contributers
 
 * [EvernightAurora](https://github.com/EvernightAurora): add ampere feature.

@@ -21,6 +21,11 @@ target_compile_features(${PROJECT_NAME}_cpu INTERFACE cxx_std_14)
 include(GNUInstallDirs)
 
 find_package(CUDAToolkit)
+if(NOT ${CUDAToolkit_FOUND})
+  # ROCm: the CUDA spelling of tensorview maps to HIP through the headers in
+  # tensorview/hip/shim
+  find_package(hip QUIET)
+endif()
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(${PROJECT_NAME}_cpu INTERFACE OpenMP::OpenMP_CXX)
@@ -60,6 +65,29 @@ if(${CUDAToolkit_FOUND})
       LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
       RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
+elseif(${hip_FOUND})
+  add_library(${PROJECT_NAME} INTERFACE)
+  add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+  target_include_directories(
+    ${PROJECT_NAME}
+    INTERFACE $<BUILD_INTERFACE:${${PROJECT_NAME}_SOURCE_DIR}/include>
+              $<BUILD_INTERFACE:${${PROJECT_NAME}_SOURCE_DIR}/include/tensorview/hip/shim>
+              $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+              $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/tensorview/hip/shim>)
+  target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_14)
+  target_link_libraries(${PROJECT_NAME} INTERFACE hip::host)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(${PROJECT_NAME} INTERFACE OpenMP::OpenMP_CXX)
+  endif()
+  target_compile_definitions(${PROJECT_NAME} INTERFACE TV_ENABLE_HARDWARE_ACC __HIP_PLATFORM_AMD__)
+  if (NOT CUMM_DISABLE_CMAKE_INSTALL)
+    install(
+      TARGETS ${PROJECT_NAME} ${PROJECT_NAME}_cpu
+      EXPORT ${PROJECT_NAME}_Targets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
 else()
   if (NOT CUMM_DISABLE_CMAKE_INSTALL)
     install(
@@ -76,6 +104,10 @@ set(CUMM_CMAKECONFIG_INSTALL_DIR
     "${CMAKE_INSTALL_DATAROOTDIR}/cmake/${PROJECT_NAME}"
     CACHE STRING "install path for cummConfig.cmake")
 
+set(CUMM_GPU_PACKAGE CUDAToolkit)
+if(${hip_FOUND})
+  set(CUMM_GPU_PACKAGE hip)
+endif()
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
   "${PROJECT_NAME}ConfigVersion.cmake"

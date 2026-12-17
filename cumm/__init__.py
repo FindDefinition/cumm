@@ -20,11 +20,38 @@ import os
 import sys
 from .__version__ import __version__
 from .constants import CUMM_CPU_ONLY_BUILD, CUMM_DISABLE_JIT, PACKAGE_NAME
+from .constants import CUMM_ROCM_BUILD_VERSION, TENSORVIEW_IS_ROCM_PREBUILT
 from cumm.constants import PACKAGE_ROOT
 from ccimport import compat
 from pathlib import Path 
 import importlib.util 
+import re
 import subprocess
+import warnings
+
+
+def _preload_pip_rocm_runtime():
+    """a ROCm wheel's core_cc has no run path to the HIP runtime; load the
+    one of the pip-installed ROCm SDK if it is the ROCm version the wheel was
+    built with. Local builds find theirs through a run path."""
+    if importlib.util.find_spec("rocm_sdk") is None:
+        return
+    import rocm_sdk
+    m = re.match(r"(\d+)\.(\d+)", rocm_sdk.__version__)
+    sdk_version = (int(m.group(1)), int(m.group(2))) if m else None
+    if CUMM_ROCM_BUILD_VERSION is not None and sdk_version != CUMM_ROCM_BUILD_VERSION:
+        raise ImportError(
+            "this cumm was built with ROCm {}.{}, but the installed ROCm SDK "
+            "(rocm_sdk) is {}. Install the matching cumm-rocm package or "
+            "ROCm SDK.".format(*CUMM_ROCM_BUILD_VERSION, rocm_sdk.__version__))
+    try:
+        rocm_sdk.preload_libraries("amdhip64", "hiprtc")
+    except Exception as e:
+        warnings.warn(f"can't preload the ROCm SDK HIP runtime: {e}")
+
+
+if TENSORVIEW_IS_ROCM_PREBUILT:
+    _preload_pip_rocm_runtime()
 
 if project_is_installed(PACKAGE_NAME) and project_is_editable(
         PACKAGE_NAME) and not CUMM_DISABLE_JIT:
