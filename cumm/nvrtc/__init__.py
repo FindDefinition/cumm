@@ -61,12 +61,40 @@ def _find_llvm_cxxfilt() -> Optional[str]:
     return shutil.which(exe)
 
 
+def _demangle_variable_name(name: str) -> Optional[str]:
+    """the name of a variable at namespace scope (_Z<n><id> or
+    _ZN<n><id>...E), else None."""
+    if not name.startswith("_Z"):
+        return None
+    nested = name.startswith("_ZN") and name.endswith("E")
+    rest = name[3:-1] if nested else name[2:]
+    parts = []
+    while rest:
+        m = re.match(r"[1-9][0-9]*", rest)
+        if m is None:
+            return None
+        length = int(m.group(0))
+        ident = rest[m.end():m.end() + length]
+        if len(ident) != length or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
+            return None
+        parts.append("(anonymous namespace)" if ident.startswith("_GLOBAL__N") else ident)
+        rest = rest[m.end() + length:]
+    if not parts or (len(parts) > 1 and not nested):
+        return None
+    return "::".join(parts)
+
+
 def cufilt(name: str):
     res = tv.cufilt(name)
     if res:
         return res
     elif CUMM_HIP_BUILD:
-        # there is no cu++filt on a ROCm machine
+        # there is no cu++filt on a ROCm machine, and on Windows no
+        # demangler in the extension or, with the runtime packages only,
+        # llvm-cxxfilt
+        res = _demangle_variable_name(name)
+        if res is not None:
+            return res
         cxxfilt = _find_llvm_cxxfilt()
         if cxxfilt is None:
             raise RuntimeError(f"can't demangle {name}: llvm-cxxfilt not found")

@@ -21,6 +21,7 @@ import sys
 from .__version__ import __version__
 from .constants import CUMM_CPU_ONLY_BUILD, CUMM_DISABLE_JIT, PACKAGE_NAME
 from .constants import CUMM_ROCM_BUILD_VERSION, TENSORVIEW_IS_ROCM_PREBUILT
+from .constants import CUMM_HIP_BUILD, CUMM_ROCM_PATH
 from cumm.constants import PACKAGE_ROOT
 from ccimport import compat
 from pathlib import Path 
@@ -127,9 +128,15 @@ def _determine_windows_cuda_dll_dir():
     return cuda_dll_paths, res_msgs
 
 if compat.InWindows:
+    if CUMM_HIP_BUILD and CUMM_ROCM_PATH is not None and (CUMM_ROCM_PATH / "bin").exists():
+        # Windows has no run path: a local ROCm build loads the HIP runtime
+        # and hipRTC DLLs of the ROCm it was built with
+        os.add_dll_directory(str(CUMM_ROCM_PATH / "bin"))
     try:
         from cumm import core_cc
     except:
+        if CUMM_HIP_BUILD:
+            raise
         cuda_dll_paths, msgs = _determine_windows_cuda_dll_dir()
         if not cuda_dll_paths:
             print("\n".join(msgs), file=sys.stderr)

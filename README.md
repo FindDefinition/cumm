@@ -85,12 +85,12 @@ It's recommend to build Linux packages in [official build docker](https://github
 
 ### Build for AMD GPUs (ROCm)
 
-cumm builds for ROCm on Linux when ```nvcc``` isn't found and a ROCm installation is: the ROCm SDK installed from pip (```rocm[libraries,devel]```, see [TheRock releases](https://github.com/ROCm/TheRock/blob/main/RELEASES.md)), ```ROCM_PATH```, or ```/opt/rocm```. Set ```CUMM_ROCM=1``` to build for ROCm on a machine that also has CUDA, or ```CUMM_ROCM=0``` to build CPU-only on a ROCm machine. Kernels are built for the GPUs of the build machine; set ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942```, ```gfx90a;gfx942;gfx1100``` or ```all```) to choose the targets. Runtime-compiled kernels (hipRTC) need the system C++ standard library headers, which build-essential installs. An installed ROCm wheel compiles kernels at run time with the ROCm runtime packages alone (```rocm[libraries]```), and a wheel built with the ROCm SDK installed from pip requires those of its ROCm release (```cumm-rocm102``` requires ```rocm[libraries]==10.2.*```), so installing it from the package index of that release brings them (a wheel built from any other ROCm installation requires no ROCm package); building cumm, or kernels ahead of time, needs ```rocm[devel]```. hipRTC compiles against the HIP headers of the ROCm runtime cumm is linked to; headers from ```ROCM_PATH``` or another ROCm installation are used only when their HIP version is the runtime's.
+cumm builds for ROCm on Linux and Windows when ```nvcc``` isn't found and a ROCm installation is: the ROCm SDK installed from pip (```rocm[libraries,devel]```, see [TheRock releases](https://github.com/ROCm/TheRock/blob/main/RELEASES.md)), ```ROCM_PATH```, or ```/opt/rocm```. Set ```CUMM_ROCM=1``` to build for ROCm on a machine that also has CUDA, or ```CUMM_ROCM=0``` to build CPU-only on a ROCm machine. Kernels are built for the GPUs of the build machine; set ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942```, ```gfx90a;gfx942;gfx1100``` or ```all```) to choose the targets. Runtime-compiled kernels (hipRTC) need the system C++ standard library headers, which build-essential installs on Linux; on Windows, install the C++ development component of Visual Studio and run Python from a shell set up by ```tools/msvc_setup.ps1```, where hipRTC finds those headers. An installed ROCm wheel compiles kernels at run time with the ROCm runtime packages alone (```rocm[libraries]```), and a wheel built with the ROCm SDK installed from pip requires those of its ROCm release (```cumm-rocm102``` requires ```rocm[libraries]==10.2.*```), so installing it from the package index of that release brings them (a wheel built from any other ROCm installation requires no ROCm package); building cumm, or kernels ahead of time, needs ```rocm[devel]```. hipRTC compiles against the HIP headers of the ROCm runtime cumm is linked to; headers from ```ROCM_PATH``` or another ROCm installation are used only when their HIP version is the runtime's.
 
 fp16 and bf16 GEMM and convolution kernels (fp32 accumulation) have two families that use AMD matrix instructions; the SIMT kernels cover the other types and GPUs:
 
 * ```AmdMfma```, for CDNA GPUs (gfx90a, gfx942, gfx950). Tested on gfx90a, gfx942 and gfx950.
-* ```AmdWmma```, for GPUs with WMMA instructions (gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201, gfx1250, gfx1250-strict). Tested on gfx1100, gfx1201 and gfx1250.
+* ```AmdWmma```, for GPUs with WMMA instructions (gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201, gfx1250, gfx1250-strict). Tested on gfx1100, gfx1151, gfx1201 and gfx1250.
 
 On ROCm, choose kernels with ```cumm.gemm.algospec.core.get_available_algo_str_from_gfx(tv.get_device_arch())```: the major/minor numbers HIP reports are shared by several gfx targets.
 
@@ -105,6 +105,21 @@ On ROCm, choose kernels with ```cumm.gemm.algospec.core.get_available_algo_str_f
 
 1. install build-essential, install the ROCm SDK as above
 2. run ```export CUMM_DISABLE_JIT="1"``` and ```export CUMM_HIP_ARCH_LIST="gfx90a;gfx942;gfx950;gfx1100;gfx1201"```
+3. run ```python setup.py bdist_wheel```+```pip install dists/xxx.whl```
+
+#### Windows, development (JIT)
+
+0. uninstall cumm installed by pip. you must ensure no "cumm" exists in ```pip list```
+1. install visual studio 2019 or newer. make sure C++ development component is installed. install the ROCm SDK and the device package of each GPU target from the ROCm package index, for example ```pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==10.2.*" rocm-sdk-device-gfx1151```
+2. set [powershell script execution policy](https://docs.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-7.1)
+3. start a new powershell, run ```tools/msvc_setup.ps1```
+4. ```git clone https://github.com/FindDefinition/cumm```, ```cd ./cumm```, ```pip install -e .```
+5. in python, ```import cumm``` and wait for build finish.
+
+#### Windows, wheel
+
+1. follow steps 1 to 3 of the Windows development build
+2. run ```$Env:CUMM_DISABLE_JIT = "1"``` and ```$Env:CUMM_HIP_ARCH_LIST = "gfx1100;gfx1151;gfx1201"```
 3. run ```python setup.py bdist_wheel```+```pip install dists/xxx.whl```
 
 A ROCm build is named after the ROCm major and minor version it was built with, for example ```cumm-rocm102``` for ROCm 10.2. When the ROCm SDK is installed from pip, importing a ROCm wheel loads its HIP runtime and checks that its version is the one the wheel was built with.

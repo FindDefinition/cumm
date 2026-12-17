@@ -11,6 +11,15 @@
 // wrappers already add device functions to those two.
 #pragma once
 #if defined(__HIPCC_RTC__)
+#if defined(_MSC_VER)
+// The MSVC library declares std::swap in <type_traits>, which <new> includes,
+// and its headers below reach C runtime functions that must stay host only.
+#include <stdio.h>
+#include <wchar.h>
+#pragma clang force_cuda_host_device begin
+#include <type_traits>
+#pragma clang force_cuda_host_device end
+#endif
 #include <cstddef>
 #include <new>
 #pragma clang force_cuda_host_device begin

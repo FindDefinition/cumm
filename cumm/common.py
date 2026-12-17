@@ -452,9 +452,18 @@ def get_hip_build_kwargs() -> dict:
     """
     if not CUMM_HIP_BUILD:
         return {}
+    compiler = _get_hip_compiler()
+    if compat.InWindows:
+        # the map splits each entry at ':', so a path with a drive letter
+        # can't be in it; name the compiler and put its directory on PATH
+        compiler_dir = str(Path(compiler).parent)
+        paths = os.environ.get("PATH", "").split(os.pathsep)
+        if not paths or os.path.normcase(paths[0]) != os.path.normcase(compiler_dir):
+            os.environ["PATH"] = os.pathsep.join([compiler_dir, *paths])
+        compiler = Path(compiler).stem
     cmap = os.getenv("CCIMPORT_COMPILER_LINKER_MAP", "")
     items = [x for x in cmap.split(",") if x.strip() and not x.strip().startswith("clang++:")]
-    items.append(f"clang++:{_get_hip_compiler()}")
+    items.append(f"clang++:{compiler}")
     os.environ["CCIMPORT_COMPILER_LINKER_MAP"] = ",".join(items)
     return {
         "suffix_to_compiler": {".cu": "clang++"},
@@ -476,13 +485,35 @@ def _get_dladdr():
     return None
 
 
+def _windows_module_of_address(address: int) -> Optional[Path]:
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetModuleHandleExW.argtypes = [ctypes.c_uint32, ctypes.c_void_p,
+                                            ctypes.POINTER(ctypes.c_void_p)]
+    kernel32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                                            ctypes.c_uint32]
+    code = (ctypes.c_ubyte * 6).from_address(address)
+    if code[0] == 0xFF and code[1] == 0x25:
+        # the extension's import thunk, jmp [rip+disp32]: follow it to the
+        # function in the DLL
+        disp = int.from_bytes(bytes(code[2:6]), "little", signed=True)
+        address = ctypes.c_uint64.from_address(address + 6 + disp).value
+    module = ctypes.c_void_p()
+    # GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | ..._UNCHANGED_REFCOUNT
+    if not kernel32.GetModuleHandleExW(0x4 | 0x2, address, ctypes.byref(module)):
+        return None
+    buf = ctypes.create_unicode_buffer(32768)
+    if not kernel32.GetModuleFileNameW(module, buf, len(buf)):
+        return None
+    return Path(os.path.realpath(buf.value))
+
+
 def _bound_hip_runtime() -> Tuple[List[Path], Optional[int]]:
     """the HIP runtime and hipRTC libraries cumm's extension is bound to, and
     the runtime's HIP version. The extension reports the addresses its own
-    references resolved to, so dladdr names the copies it uses even if the
-    process loaded another ROCm's too; where there is no dladdr (Windows),
-    the libraries are those of the pip ROCm SDK, which a ROCm wheel
-    preloads."""
+    references resolved to, so dladdr (GetModuleHandleEx on Windows) names
+    the copies it uses even if the process loaded another ROCm's too; where
+    neither exists, the libraries are those of the pip ROCm SDK, which a ROCm
+    wheel preloads."""
     from cumm.core_cc.common import CompileInfo
     version, runtime_func, hiprtc_func = CompileInfo.get_hip_runtime_info()
     libs: List[Path] = []
@@ -493,6 +524,11 @@ def _bound_hip_runtime() -> Tuple[List[Path], Optional[int]]:
             if (address and dladdr(ctypes.c_void_p(address), ctypes.byref(info))
                     and info.dli_fname):
                 libs.append(Path(os.path.realpath(os.fsdecode(info.dli_fname))))
+    elif compat.InWindows:
+        for address in (runtime_func, hiprtc_func):
+            path = _windows_module_of_address(address) if address else None
+            if path is not None:
+                libs.append(path)
     else:
         try:
             import rocm_sdk
@@ -710,6 +746,13 @@ class TensorViewCompileLinkFlags(pccm.Class):
             # classes that don't depend on the kernel flag classes.
             self.build_meta.add_global_includes(*_get_hip_include_lib()[0])
             self.build_meta.add_global_cflags("clang++", *_get_hip_device_cflags())
+            if compat.InWindows:
+                # ccimport adds -fPIC to every clang++ compile, which clang
+                # rejects for an MSVC target. A repeated flag keeps its first
+                # position, so naming it here leaves -fno-pic as the last word.
+                self.build_meta.add_global_cflags("clang++", "-fPIC", "-fno-pic")
+                # link with the DLL C runtime (/MD), as the cl objects do
+                self.build_meta.add_global_cflags("clang++", "-fms-runtime-lib=dll")
             self.build_meta.add_global_cflags("g++", "-D__HIP_PLATFORM_AMD__")
             self.build_meta.add_global_cflags("cl", "/D__HIP_PLATFORM_AMD__")
 

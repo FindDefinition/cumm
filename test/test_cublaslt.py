@@ -13,10 +13,16 @@ import numpy as np
 import pccm
 import pytest
 
-from cumm.constants import CUMM_CPU_ONLY_BUILD
+from ccimport import compat
+
+from cumm.constants import CUMM_CPU_ONLY_BUILD, CUMM_HIP_BUILD
 
 pytestmark = pytest.mark.skipif(CUMM_CPU_ONLY_BUILD,
                                 reason="needs a GPU build of cumm")
+
+# MSVC can't parse the hipBLASLt headers, so on Windows the files that include
+# them are compiled as HIP by clang
+_SUFFIX = ".cu" if CUMM_HIP_BUILD and compat.InWindows else ".cc"
 
 _BUILD_ROOT = Path(
     os.getenv("CUMM_TEST_BUILD_DIR",
@@ -28,13 +34,23 @@ class CublasLtTest(pccm.Class):
         super().__init__()
         from cumm.common import TensorView
         self.add_dependency(TensorView)
-        from cumm.constants import CUMM_HIP_BUILD
-        self.build_meta.add_libraries(
-            "hipblaslt" if CUMM_HIP_BUILD else "cublasLt")
+        from cumm.constants import CUMM_ROCM_PATH
+        import_lib = None
+        if CUMM_HIP_BUILD and compat.InWindows:
+            # the Windows ROCm SDK has hipBLASLt's import library only as
+            # libhipblaslt.dll.a, which link.exe reads by full path
+            lib = CUMM_ROCM_PATH / "lib"
+            if not (lib / "hipblaslt.lib").exists():
+                import_lib = lib / "libhipblaslt.dll.a"
+        if import_lib is not None:
+            self.build_meta.add_ldflags("cl", f"\"{import_lib}\"")
+        else:
+            self.build_meta.add_libraries(
+                "hipblaslt" if CUMM_HIP_BUILD else "cublasLt")
         self.add_include("cublasLt.h")
 
     @pccm.pybind.mark
-    @pccm.static_function
+    @pccm.static_function(impl_file_suffix=_SUFFIX)
     def matmul(self):
         """c = a @ b (b transposed if trans_b) for row-major a [m, k] and
         b [k, n] or [n, k], computed as the column-major c^T = b^T a^T.
@@ -124,7 +140,7 @@ def lib():
     mod = pccm.builder.build_pybind([cu],
                                     _BUILD_ROOT / "blaslt_test",
                                     build_dir=_BUILD_ROOT / "build",
-                                    pybind_file_suffix=".cc",
+                                    pybind_file_suffix=_SUFFIX,
                                     verbose=False,
                                     disable_anno=True,
                                     std="c++17",
