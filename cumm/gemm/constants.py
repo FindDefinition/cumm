@@ -13,11 +13,29 @@
 # limitations under the License.
 import enum 
 
+from cumm.constants import CUMM_HIP_BUILD
+
 
 WARP_SIZE = 32
 OPTIM_ACCESS = 16
 OPTIM_ACCESS_BITS = OPTIM_ACCESS * 8
 SMEM_BANK_SIZE_BITS = 128 * 8
+# shared memory a HIP kernel can use per block; a launch asking for more fails
+HIP_MAX_SMEM_PER_BLOCK = 64 << 10
+
+def kernel_body_guard(arch_num: int) -> str:
+    """preprocessor condition around generated kernel bodies."""
+    if CUMM_HIP_BUILD:
+        return "defined(__HIP_DEVICE_COMPILE__)"
+    return f"defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= {arch_num})"
+
+
+def add_hip_launch_bounds(code, num_threads: int) -> None:
+    """without launch bounds HIP-clang assumes 1024-thread blocks and limits
+    the registers of every kernel to fit them."""
+    if CUMM_HIP_BUILD:
+        code.add_pre_attr(f"__launch_bounds__({num_threads})")
+
 
 class NVRTCConstants:
     SIZEOF_KEY = "kSizeOfParams"

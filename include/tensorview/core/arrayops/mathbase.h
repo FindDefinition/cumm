@@ -16,9 +16,9 @@
 #ifndef TV_PARALLEL_RTC
 #include <cmath>
 #endif
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #include <cuda_fp16.h>
-#if (__CUDACC_VER_MAJOR__ >= 11)
+#if (__CUDACC_VER_MAJOR__ >= 11) || defined(__HIPCC__)
 #include <cuda_bf16.h>
 #endif
 #endif
@@ -33,7 +33,7 @@ namespace arrayops {
 template <typename T> struct MathScalarOp {
   TV_HOST_DEVICE_INLINE static T square(T x) { return x * x; }
 
-#ifndef __CUDACC__
+#if !defined(__CUDACC__) && !defined(__HIPCC__)
   TV_HOST_DEVICE_INLINE static T copysign(T x, T y) { return std::copysign(x, y); }
 
   TV_HOST_DEVICE_INLINE static T atan2(T y, T x) { return std::atan2(y, x); }
@@ -203,7 +203,7 @@ template <typename T> struct MathScalarOp {
 
   TV_HOST_DEVICE_INLINE static T exp(T x) { return T(expf(float(x))); }
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__HIPCC__)
   TV_DEVICE_INLINE static T fast_exp(T x) { return __expf(float(x)); }
 
   TV_DEVICE_INLINE static T fast_sqrt(T x) { return __fsqrt_rn(float(x)); }
@@ -255,7 +255,7 @@ template <typename T> struct MathScalarOp {
 #endif
 };
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__HIPCC__)
 template <> struct MathScalarOp<float> {
 
   TV_HOST_DEVICE_INLINE static float square(float x) { return x * x; }
@@ -808,7 +808,7 @@ template <> struct MathScalarOp<__half> {
 
 };
 
-#if (defined(__CUDACC_VER_MAJOR__) && (__CUDACC_VER_MAJOR__ >= 11))
+#if (defined(__CUDACC_VER_MAJOR__) && (__CUDACC_VER_MAJOR__ >= 11)) || defined(__HIPCC__)
 template <> struct MathScalarOp<__nv_bfloat16> {
 
   TV_DEVICE_INLINE static __nv_bfloat16 sqrt(__nv_bfloat16 x) {

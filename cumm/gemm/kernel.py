@@ -585,6 +585,7 @@ class GemmKernel(GemmComponentBase):
     @pccm.cuda.cuda_global_function  # (inline=True)
     def gemm_kernel(self):
         code = pccm.code()
+        constants.add_hip_launch_bounds(code, self.num_threads)
         if self.is_nvrtc:
             if self.nvrtc_mode != NVRTCMode.ConstantMemory:
                 if self.nvrtc_mode == NVRTCMode.Direct:
@@ -603,8 +604,7 @@ class GemmKernel(GemmComponentBase):
         arch_num = min_arch[0] * 100 + min_arch[1] * 10
         # use __CUDA_ARCH__ macro to reduce binary size
         # TODO this macro can't reduce compile time
-        with code.macro_if_(
-                f"defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= {arch_num})"):
+        with code.macro_if_(constants.kernel_body_guard(arch_num)):
             if CUTLASS_MODE:
                 code.raw(f"""
                 CutlassGemm::ThreadblockSwizzle threadblock_swizzle;

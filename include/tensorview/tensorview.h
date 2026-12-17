@@ -46,7 +46,7 @@
 #include <cuda_runtime_api.h>
 #endif
 #endif
-#if (CUDA_VERSION >= 11000 && defined(TV_HARDWARE_ACC_CUDA))
+#if ((CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__)) && defined(TV_HARDWARE_ACC_CUDA))
 #include <cuda_bf16.h>
 #endif
 

@@ -31,6 +31,25 @@ namespace tv {
 
 namespace gemm {
 
+#if defined(__HIP_PLATFORM_AMD__)
+// No predicated PTX loads and stores on HIP. Like them, these leave D (or
+// the memory at ptr) unchanged when pred_guard is false.
+template <typename AccessType, int LoadBytes> struct global_load {
+  TV_DEVICE_INLINE
+  global_load(AccessType &D, void const *ptr, bool pred_guard) {
+    if (pred_guard)
+      D = *(reinterpret_cast<AccessType const *>(ptr));
+  }
+};
+
+template <typename AccessType, int LoadBytes> struct global_store {
+  TV_DEVICE_INLINE
+  global_store(AccessType const &D, void *ptr, bool pred_guard) {
+    if (pred_guard)
+      *(reinterpret_cast<AccessType *>(ptr)) = D;
+  }
+};
+#else
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 template <
@@ -253,5 +272,6 @@ template <typename AccessType> struct global_store<AccessType, 1> {
       *(reinterpret_cast<AccessType *>(ptr)) = D;
   }
 };
+#endif
 } // namespace gemm
 } // namespace tv

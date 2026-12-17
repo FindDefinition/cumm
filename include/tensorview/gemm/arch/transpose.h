@@ -75,6 +75,16 @@ struct Transpose<ElementCount, tv::mp_list_int<4, 4>, int8_t> {
       int a3 = src_int[i3];
       // looks like they are just 12 swap operations.
       int b0, b1, b2, b3, c0;
+#if defined(__HIP_PLATFORM_AMD__)
+      b0 = __byte_perm(__byte_perm(a0, a1, 0x0040), __byte_perm(a2, a3, 0x0040),
+                       0x5410);
+      b1 = __byte_perm(__byte_perm(a0, a1, 0x0051), __byte_perm(a2, a3, 0x0051),
+                       0x5410);
+      b2 = __byte_perm(__byte_perm(a0, a1, 0x0062), __byte_perm(a2, a3, 0x0062),
+                       0x5410);
+      b3 = __byte_perm(__byte_perm(a0, a1, 0x0073), __byte_perm(a2, a3, 0x0073),
+                       0x5410);
+#else
       asm volatile("prmt.b32 %0, %1, %2, 0x0040;"
                    : "=r"(b0)
                    : "r"(a0), "r"(a1));
@@ -114,6 +124,7 @@ struct Transpose<ElementCount, tv::mp_list_int<4, 4>, int8_t> {
       asm volatile("prmt.b32 %0, %1, %2, 0x5410;"
                    : "=r"(b3)
                    : "r"(b3), "r"(c0));
+#endif
 
       dst_int[i0] = b0;
       dst_int[i1] = b1;

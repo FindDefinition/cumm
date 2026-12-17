@@ -115,9 +115,14 @@ TV_DEVICE_INLINE uint32_t warp_index() {
 }
 
 TV_DEVICE_INLINE uint32_t lane_index() { 
+#if defined(__HIP_PLATFORM_AMD__)
+    // lane in the 32-lane logical warp, also on wave64
+    return __lane_id() & 31;
+#else
     unsigned int laneid;
     asm ("mov.u32 %0, %%laneid;" : "=r"(laneid));
     return laneid;
+#endif
 }
 
 TV_DEVICE_INLINE dim3 block_idx() { return blockIdx; }
@@ -133,9 +138,13 @@ TV_DEVICE_INLINE void block_sync_shared_io() { __syncthreads(); }
 
 namespace detail {
 TV_DEVICE_INLINE vote_t lanemask_lt() {
+#if defined(__HIP_PLATFORM_AMD__)
+  return (vote_t(1) << lane_index()) - 1;
+#else
   vote_t lanemask32_lt;
   asm("mov.u32 %0, %%lanemask_lt;" : "=r"(lanemask32_lt));
   return (lanemask32_lt);
+#endif
 }
 
 } // namespace detail
@@ -696,7 +705,9 @@ TV_DEVICE_INLINE bool warp_any(bool val) {
 }
 
 TV_DEVICE_INLINE vote_t active_mask() {
-#if defined(TV_CUDA_CC)
+#if defined(TV_CUDA_CC) && defined(__HIP_PLATFORM_AMD__)
+  return __hip_lane_half_ballot(1);
+#elif defined(TV_CUDA_CC)
   return __activemask();
 #elif defined(TV_METAL_RTC)
   return vote_t(metal::simd_active_threads_mask());

@@ -192,7 +192,7 @@ TV_HOST_DEVICE_INLINE
 void fast_divmod(int &quo, int &rem, int src, int div, unsigned int mul,
                  unsigned int shr) {
 
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   // Use IMUL.HI if div != 1, else simply copy the source.
   quo = (div != 1) ? __umulhi(src, mul) >> shr : src;
 #else
@@ -208,7 +208,7 @@ TV_HOST_DEVICE_INLINE
 void fast_divmod(int &quo, int64_t &rem, int64_t src, int div, unsigned int mul,
                  unsigned int shr) {
 
-#if defined(__CUDA_ARCH__)
+#if defined(TV_DEVICE_COMPILE)
   // Use IMUL.HI if div != 1, else simply copy the source.
   quo = (div != 1) ? __umulhi(src, mul) >> shr : src;
 #else

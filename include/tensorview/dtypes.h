@@ -18,7 +18,7 @@
 // #include <cuda.h>
 #include <cuda_fp16.h>
 #endif
-#if (CUDA_VERSION >= 11000 && defined(TV_HARDWARE_ACC_CUDA))
+#if ((CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__)) && defined(TV_HARDWARE_ACC_CUDA))
 #include <cuda_bf16.h>
 #endif
 #if (CUDA_VERSION >= 11080 && defined(TV_HARDWARE_ACC_CUDA))
@@ -105,7 +105,7 @@ template <> struct TypeToDtype<__half> {
   static constexpr DType dtype = float16;
 };
 #endif
-#if (CUDA_VERSION >= 11000 && defined(TV_HARDWARE_ACC_CUDA))
+#if ((CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__)) && defined(TV_HARDWARE_ACC_CUDA))
 template <> struct TypeToDtype<__nv_bfloat16> {
   static constexpr DType dtype = bfloat16;
 };

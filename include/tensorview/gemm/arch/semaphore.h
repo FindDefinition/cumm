@@ -56,7 +56,10 @@ public:
     // https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-ld
     if (wait_thread) {
 // just atomic read?
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+#if defined(__HIP_PLATFORM_AMD__)
+      state = __hip_atomic_load(lock, __ATOMIC_ACQUIRE,
+                                __HIP_MEMORY_SCOPE_AGENT);
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
       asm volatile("ld.global.acquire.gpu.b32 %0, [%1];\n"
                    : "=r"(state)
                    : "l"(lock));
@@ -87,7 +90,10 @@ public:
     __syncthreads();
 
     if (wait_thread) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+#if defined(__HIP_PLATFORM_AMD__)
+      __hip_atomic_store(lock, status, __ATOMIC_RELEASE,
+                         __HIP_MEMORY_SCOPE_AGENT);
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
       asm volatile("st.global.release.gpu.b32 [%0], %1;\n"
                    :
                    : "l"(lock), "r"(status));

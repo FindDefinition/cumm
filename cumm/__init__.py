@@ -30,12 +30,14 @@ if project_is_installed(PACKAGE_NAME) and project_is_editable(
         PACKAGE_NAME) and not CUMM_DISABLE_JIT:
     from cumm.csrc.arrayref import ArrayPtr
     from cumm.tensorview_bind import TensorViewBind, AppleMetalImpl
+    from cumm.common import get_hip_build_kwargs
     pccm.builder.build_pybind([ArrayPtr(), TensorViewBind(), AppleMetalImpl()],
                               PACKAGE_ROOT / "core_cc",
                               namespace_root=PACKAGE_ROOT,
                               load_library=False,
                               std="c++17" if compat.InMacOS else "c++14",
-                              verbose=False)
+                              verbose=False,
+                              **get_hip_build_kwargs())
 
 def _determine_windows_cuda_dll_dir():
     cuda_dll_paths = []

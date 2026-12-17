@@ -25,6 +25,7 @@ import pccm
 from ccimport import compat
 
 from cumm.constants import CUMM_APPLE_METAL_CPP_ROOT, CUMM_CPU_ONLY_BUILD, TENSORVIEW_LIBCUDACXX_PATH, TENSORVIEW_INCLUDE_PATH
+from cumm.constants import CUMM_HIP_BUILD, CUMM_ROCM_PATH
 from cumm.constants import PACKAGE_ROOT
 
 def get_executable_path(executable: str) -> str:
@@ -256,6 +257,8 @@ _CACHED_CUDA_INCLUDE_LIB: Optional[Tuple[List[Path], Path]] = None
 
 def _get_cuda_include_lib():
     global _CACHED_CUDA_INCLUDE_LIB
+    if CUMM_HIP_BUILD:
+        return _get_hip_include_lib()
     if _CACHED_CUDA_INCLUDE_LIB is None:
         if compat.InWindows:
             try:
@@ -343,11 +346,134 @@ def _get_cuda_include_lib():
         return _CACHED_CUDA_INCLUDE_LIB
 
 
+# HIP (ROCm) build support. Kernels keep their CUDA spelling; the headers in
+# tensorview/hip/shim stand in for the CUDA headers and map them to HIP.
+TENSORVIEW_HIP_SHIM_PATH = str(Path(TENSORVIEW_INCLUDE_PATH) / "tensorview" / "hip" / "shim")
+
+_HIP_ALL_ARCHS = [
+    "gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102", "gfx1151",
+    "gfx1200", "gfx1201"
+]
+
+
+def hip_arch_to_cc(arch: str) -> Tuple[int, int]:
+    """major/minor that HIP reports for a gfx target (gfx942 -> (9, 4)).
+    Several targets share a value, so never select kernels by it.
+    """
+    num = arch[3:]
+    return (int(num[:-2]), int(num[-2], 16))
+
+
+def _get_rocm_path() -> Path:
+    assert CUMM_ROCM_PATH is not None, "ROCm not found, set ROCM_PATH"
+    return CUMM_ROCM_PATH
+
+
+def _get_hip_compiler() -> str:
+    exe = "amdclang++.exe" if compat.InWindows else "amdclang++"
+    for d in ["lib/llvm/bin", "llvm/bin", "bin"]:
+        path = _get_rocm_path() / d / exe
+        if path.exists():
+            return str(path)
+    raise ValueError(f"can't find {exe} in {_get_rocm_path()}")
+
+
+def _detect_hip_archs() -> List[str]:
+    root = _get_rocm_path()
+    exe_suffix = ".exe" if compat.InWindows else ""
+    tools = [
+        root / "lib" / "llvm" / "bin" / f"amdgpu-arch{exe_suffix}",
+        root / "llvm" / "bin" / f"amdgpu-arch{exe_suffix}",
+        root / "bin" / f"offload-arch{exe_suffix}",
+    ]
+    for tool in tools:
+        if not tool.exists():
+            continue
+        try:
+            out = subprocess.check_output([str(tool)],
+                                          stderr=subprocess.DEVNULL)
+        except Exception:
+            continue
+        archs = []
+        for line in out.decode("utf-8").split():
+            arch = line.strip().split(":")[0]
+            if arch.startswith("gfx") and arch != "gfx000" and arch not in archs:
+                archs.append(arch)
+        if archs:
+            return archs
+    return []
+
+
+def get_hip_archs() -> List[str]:
+    """gfx targets to build for: CUMM_HIP_ARCH_LIST (separated by ';', ',' or
+    spaces, "all" for the default release list), else the local GPUs.
+    """
+    arch_list = os.getenv("CUMM_HIP_ARCH_LIST", "")
+    if arch_list.strip().lower() == "all":
+        return list(_HIP_ALL_ARCHS)
+    if arch_list.strip():
+        archs = re.split(r"[;, ]+", arch_list.strip())
+        res = []
+        for a in archs:
+            a = a.strip().split(":")[0]
+            if a and a not in res:
+                assert re.match(r"^gfx[0-9a-f]+$", a), f"invalid gfx target {a}"
+                res.append(a)
+        return res
+    archs = _detect_hip_archs()
+    if not archs:
+        raise ValueError(
+            "can't detect AMD GPU, use env CUMM_HIP_ARCH_LIST to specify "
+            "targets, for example, export CUMM_HIP_ARCH_LIST=\"gfx942\"")
+    return archs
+
+
+def _get_hip_device_cflags() -> List[str]:
+    flags = ["-x", "hip", f"--rocm-path={_get_rocm_path()}", "-fno-gpu-rdc"]
+    flags += [f"--offload-arch={a}" for a in get_hip_archs()]
+    flags += ["-D__HIP_PLATFORM_AMD__"]
+    return flags
+
+
+def get_hip_build_kwargs() -> dict:
+    """keyword arguments for pccm.builder.build_pybind that compile .cu
+    sources with the ROCm clang. Returns {} for CUDA and CPU builds.
+    """
+    if not CUMM_HIP_BUILD:
+        return {}
+    cmap = os.getenv("CCIMPORT_COMPILER_LINKER_MAP", "")
+    items = [x for x in cmap.split(",") if x.strip() and not x.strip().startswith("clang++:")]
+    items.append(f"clang++:{_get_hip_compiler()}")
+    os.environ["CCIMPORT_COMPILER_LINKER_MAP"] = ",".join(items)
+    return {
+        "suffix_to_compiler": {".cu": "clang++"},
+        "disable_pch": True,
+    }
+
+
+def _get_hip_include_lib() -> Tuple[List[Path], Path]:
+    root = _get_rocm_path()
+    return [Path(TENSORVIEW_HIP_SHIM_PATH), root / "include"], root / "lib"
+
+
+def _add_hip_kernel_flags(build_meta):
+    build_meta.add_public_cflags("clang++", *_get_hip_device_cflags())
+    build_meta.add_public_cflags("g++", "-D__HIP_PLATFORM_AMD__")
+    build_meta.add_public_cflags("cl", "/D__HIP_PLATFORM_AMD__")
+
+
 class GemmKernelFlags(pccm.Class):
     """gemm support nvrtc, so we use less flags here.
     """
     def __init__(self):
         super().__init__()
+        if CUMM_HIP_BUILD:
+            self.cuda_archs = [hip_arch_to_cc(a) for a in get_hip_archs()]
+            self.has_ptx = False
+            includes, lib64 = _get_cuda_include_lib()
+            self.build_meta.add_public_includes(*includes)
+            _add_hip_kernel_flags(self.build_meta)
+            return
         gpu_arch_flags, self.cuda_archs, self.has_ptx = _get_cuda_arch_flags(True)
         includes, lib64 = _get_cuda_include_lib()
         self.build_meta.add_public_includes(*includes)
@@ -359,6 +485,13 @@ class GemmKernelFlags(pccm.Class):
 class GenericKernelFlags(pccm.Class):
     def __init__(self):
         super().__init__()
+        if CUMM_HIP_BUILD:
+            self.cuda_archs = [hip_arch_to_cc(a) for a in get_hip_archs()]
+            self.has_ptx = False
+            includes, lib64 = _get_cuda_include_lib()
+            self.build_meta.add_public_includes(*includes)
+            _add_hip_kernel_flags(self.build_meta)
+            return
         gpu_arch_flags, self.cuda_archs, self.has_ptx = _get_cuda_arch_flags(False)
         includes, lib64 = _get_cuda_include_lib()
         self.build_meta.add_public_includes(*includes)
@@ -382,6 +515,12 @@ class CUDALibs(pccm.Class):
         else:
             self.add_dependency(GenericKernelFlags)
             include, lib64 = _get_cuda_include_lib()
+            if CUMM_HIP_BUILD:
+                self.build_meta.libraries.extend(["amdhip64"])
+                self.build_meta.libpaths.append(lib64)
+                if not compat.InWindows:
+                    self.build_meta.add_ldflags("g++,clang++", f"-Wl,-rpath,{lib64}")
+                return
             cudart_lib_name = "cudart"
             if compat.InLinux:
                 cudart_lib_name = get_cuda_lib_link_name_linux(lib64, "cudart")
@@ -402,6 +541,13 @@ class TensorViewCompileLinkFlags(pccm.Class):
         self.build_meta.add_global_cflags("nvcc", "--expt-relaxed-constexpr")
         self.build_meta.add_global_cflags("cl",  "/O2")
         self.build_meta.add_global_cflags("g++,clang++", "-O3")
+        if CUMM_HIP_BUILD:
+            # every .cu of a build is compiled as HIP, including those of
+            # classes that don't depend on the kernel flag classes.
+            self.build_meta.add_global_includes(*_get_hip_include_lib()[0])
+            self.build_meta.add_global_cflags("clang++", *_get_hip_device_cflags())
+            self.build_meta.add_global_cflags("g++", "-D__HIP_PLATFORM_AMD__")
+            self.build_meta.add_global_cflags("cl", "/D__HIP_PLATFORM_AMD__")
 
 class TensorViewImplFlags(pccm.Class):
     def __init__(self):
@@ -467,6 +613,9 @@ class CummNVRTCLib(pccm.Class):
 class CummNVRTCLink(pccm.Class):
     def __init__(self):
         super().__init__()
+        if CUMM_HIP_BUILD:
+            self.build_meta.add_libraries("hiprtc")
+            return
         if compat.InLinux:
             include, lib = _get_cuda_include_lib()
             nvrtc_lib_name = get_cuda_lib_link_name_linux(lib, "nvrtc")
@@ -492,7 +641,16 @@ class _CudaInclude(pccm.Class):
 class CompileInfo(pccm.Class):
     def __init__(self):
         super().__init__()
-        if not CUMM_CPU_ONLY_BUILD and not compat.IsAppleSiliconMacOs:
+        self.hip_archs: List[str] = []
+        if CUMM_HIP_BUILD:
+            self.hip_archs = get_hip_archs()
+            self.cuda_archs = [hip_arch_to_cc(a) for a in self.hip_archs]
+            self.gemm_cuda_archs = self.cuda_archs
+            self.has_ptx = False
+            self.gemm_has_ptx = False
+            self.ptx_arch = (0, 0)
+            self.gemm_ptx_arch = (0, 0)
+        elif not CUMM_CPU_ONLY_BUILD and not compat.IsAppleSiliconMacOs:
             include, lib64 = _get_cuda_include_lib()
             _, self.cuda_archs, self.has_ptx = _get_cuda_arch_flags()
             self.ptx_arch = self.cuda_archs[-1]
@@ -519,6 +677,10 @@ class CompileInfo(pccm.Class):
         code = pccm.code()
         if CUMM_CPU_ONLY_BUILD or compat.IsAppleSiliconMacOs:
             code.raw(f"return std::make_tuple(-1, -1);")
+        elif CUMM_HIP_BUILD:
+            # HIP runtime version, not a CUDA one; see is_hip_build.
+            code.add_dependency(_CudaInclude)
+            code.raw(f"return std::make_tuple(HIP_VERSION_MAJOR, HIP_VERSION_MINOR);")
         else:
             code.add_dependency(_CudaInclude)
             code.raw(f"""
@@ -530,6 +692,45 @@ class CompileInfo(pccm.Class):
             #endif
             """)
         return code.ret("std::tuple<int, int>")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def is_hip_build(self):
+        code = pccm.code()
+        code.raw(f"return {'true' if CUMM_HIP_BUILD else 'false'};")
+        return code.ret("bool")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def get_compiled_hip_arch(self):
+        code = pccm.code()
+        code.raw(f"""
+        std::vector<std::string> res;
+        """)
+        for arch in self.hip_archs:
+            code.raw(f"res.push_back(\"{arch}\");")
+        code.raw(f"return res;")
+        return code.ret("std::vector<std::string>")
+
+    @pccm.pybind.mark
+    @pccm.static_function
+    def hip_arch_is_compiled(self):
+        code = pccm.code()
+        code.arg("arch", "std::string")
+        code.raw(f"""
+        auto pos = arch.find(':');
+        if (pos != std::string::npos){{
+            arch = arch.substr(0, pos);
+        }}
+        """)
+        for a in self.hip_archs:
+            code.raw(f"""
+            if (arch == "{a}"){{
+                return true;
+            }}
+            """)
+        code.raw(f"return false;")
+        return code.ret("bool")
 
     @pccm.pybind.mark
     @pccm.static_function
@@ -662,6 +863,10 @@ class CompileInfo(pccm.Class):
             ((11, 0), (8, 0)),
             ((10, 2), (7, 5)),
         ]
+        if CUMM_HIP_BUILD:
+            # hipRTC compiles every kernel family generated for HIP.
+            code.raw(f"return true;")
+            return code.ret("bool")
         code.raw(f"""
         auto cuda_ver = get_compiled_cuda_version();
         """)
@@ -740,7 +945,9 @@ class TensorViewNVRTC(pccm.Class):
             if not CUMM_CPU_ONLY_BUILD:
                 # here we can't depend on GemmKernelFlags
                 # because nvrtc don't support regular arch flags.
-                if TENSORVIEW_LIBCUDACXX_PATH.exists():
+                if CUMM_HIP_BUILD:
+                    includes, lib64 = _get_cuda_include_lib()
+                elif TENSORVIEW_LIBCUDACXX_PATH.exists():
                     includes = [str(TENSORVIEW_LIBCUDACXX_PATH)]
                     includes += _locate_cudart_includes_for_nvrtc()
                 else:
@@ -749,6 +956,8 @@ class TensorViewNVRTC(pccm.Class):
 
                 self.add_include("tensorview/cuda/kernel_utils.h")
                 self.build_meta.add_public_cflags("nvcc", "-DTV_ENABLE_HARDWARE_ACC")
+                if CUMM_HIP_BUILD:
+                    self.build_meta.add_public_cflags("clang++", "-DTV_ENABLE_HARDWARE_ACC")
             self.add_include("tensorview/tensorview.h")
 
             # if compat.InLinux:

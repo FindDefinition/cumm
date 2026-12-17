@@ -15,7 +15,38 @@
 #pragma once
 // #include <cstdint>
 // #include <cstddef>
-#if ((defined(__clang__) && defined(__CUDA__)) || defined(__NVCC__) || defined(__CUDACC__)) && !defined(__CUDACC_RTC__)
+#if defined(__HIPCC_RTC__)
+#define TV_CUDA_CC
+#define TV_CUDA_RTC
+#define TV_PARALLEL_RTC
+#define TV_ASSERT(expr) assert(expr)
+#define TV_HOST_DEVICE_INLINE __forceinline__ __device__
+#define TV_DEVICE_INLINE __forceinline__ __device__
+#define TV_HOST_DEVICE __device__ __host__
+#define TV_DEVICE __device__
+#define TV_GPU_LAMBDA __device__ __host__
+#define TV_GPU_LAMBDA_DEVICE __device__
+#define TV_SHARED_MEMORY __shared__
+#define TV_IS_EXTEND_LAMBDA(x) true
+#define TV_IS_EXTEND_DEVICE_LAMBDA(x) true
+
+#elif defined(__HIPCC__)
+// nvcc includes cuda_runtime.h implicitly; hip-clang only declares the
+// language keywords, so pull in the runtime and the CUDA-name mappings here.
+#include "../hip/compat.h"
+#define TV_CUDA_CC
+#define TV_HOST_DEVICE_INLINE __forceinline__ __device__ __host__
+#define TV_DEVICE_INLINE __forceinline__ __device__
+#define TV_DEVICE __device__
+#define TV_HOST_DEVICE __device__ __host__
+#define TV_GPU_LAMBDA __device__ __host__
+#define TV_GPU_LAMBDA_DEVICE __device__
+#define TV_SHARED_MEMORY __shared__
+#define TV_ASSERT(expr) assert(expr)
+#define TV_IS_EXTEND_LAMBDA(x) true
+#define TV_IS_EXTEND_DEVICE_LAMBDA(x) true
+
+#elif ((defined(__clang__) && defined(__CUDA__)) || defined(__NVCC__) || defined(__CUDACC__)) && !defined(__CUDACC_RTC__)
 #define TV_CUDA_CC
 #define TV_HOST_DEVICE_INLINE __forceinline__ __device__ __host__
 #define TV_DEVICE_INLINE __forceinline__ __device__
@@ -123,8 +154,13 @@
 #define TV_GLOBAL_INDEX int64_t
 #endif
 
-#if defined(__CUDA_ARCH__)
-#if defined(__CUDACC_RTC__) || (defined(__clang__) && defined(__CUDA__))
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+#define TV_DEVICE_COMPILE
+#endif
+
+#if defined(TV_DEVICE_COMPILE)
+#if defined(__CUDACC_RTC__) || (defined(__clang__) && defined(__CUDA__)) || \
+    defined(__HIP__) || defined(__HIPCC_RTC__)
 #define TV_PRAGMA_UNROLL _Pragma("unroll")
 #define TV_PRAGMA_NO_UNROLL _Pragma("unroll 1")
 #else

@@ -28,7 +28,8 @@ from pccm.core import CodeFormatter
 from cumm import cudasim, dtypes
 from cumm import tensorview as tv
 from cumm.common import CummNVRTCLib, GemmBasic, GemmBasicHost, TensorView, TensorViewKernel
-from cumm.constants import CUMM_MAXIMUM_NVRTC_CONV_NDIM, CUTLASS_MODE
+from cumm.constants import (CUMM_HIP_BUILD, CUMM_MAXIMUM_NVRTC_CONV_NDIM,
+                             CUTLASS_MODE)
 from cumm.conv import kernel
 from cumm.conv.bases import (NCHW, NHWC, ConvIterAlgo, ConvLayout,
                              ConvLayoutType, ConvMode, ConvOpType)
@@ -41,8 +42,8 @@ from cumm.gemm.algospec import GemmAlgo
 from cumm.gemm.algospec.core import TensorOp
 from cumm.gemm.core.metaarray import MetaArray
 from cumm.gemm.kernel import GemmKernel
-from cumm.gemm.main import (GemmAlgoParams, GemmMainUnitTest,
-                            NVRTCMode)
+from cumm.gemm.main import (GemmAlgoParams, GemmMainUnitTest, NVRTCMode,
+                            filter_hip_smem_limit)
 from cumm.conv.nvrtc_code import nvrtc_conv_template
 def seq(*vals):
     return np.array([*vals], dtype=np.int64)
@@ -101,6 +102,9 @@ class ConvAlgoParams(GemmAlgoParams):
         self.layout_desp_input = layout_desp_input
         self.layout_desp_weight = layout_desp_weight
         self.layout_desp_output = layout_desp_output
+
+    def kernel_smem_size(self) -> int:
+        return gen_gemm_kernels(self).smem_size
 
     def skipped(self):
         if self.op_type != ConvOpType.kForward and self.dtype_a.itemsize(
@@ -385,6 +389,9 @@ class ConvMainUnitTest(pccm.ParameterizedClass):
             assert len(conv_params) > 0
             self.all_params = conv_params
             self.all_kernels = [gen_gemm_kernels(p) for p in self.all_params]
+        if CUMM_HIP_BUILD:
+            self.all_params, self.all_kernels = filter_hip_smem_limit(
+                self.all_params, self.all_kernels)
         self.ker_names = [k.get_algo_name() for k in self.all_kernels]
         assert len(set(self.ker_names)) == len(
             self.ker_names), "kernel must unique"

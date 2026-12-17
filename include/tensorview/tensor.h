@@ -108,7 +108,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <cuda_runtime_api.h>
 #include <curand.h>
 #endif
-#if (CUDA_VERSION >= 11000 && defined(TV_HARDWARE_ACC_CUDA))
+#if ((CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__)) && defined(TV_HARDWARE_ACC_CUDA))
 #include <cuda_bf16.h>
 #endif
 #if (CUDA_VERSION >= 11080 && defined(TV_HARDWARE_ACC_CUDA))
@@ -136,11 +136,13 @@ using dtype_collection_t =
     mp_list_c<int, float32, int32, int16, int8, float64, bool_, uint8, float16,
               int64, uint16, uint32, uint64>;
 
-#if defined(TV_HARDWARE_ACC_CUDA) && CUDA_VERSION < 11000
+#if defined(TV_HARDWARE_ACC_CUDA) && CUDA_VERSION < 11000 && \
+    !defined(__HIP_PLATFORM_AMD__)
 using all_tensor_types_t =
     std::tuple<float, double, int8_t, int16_t, int32_t, int64_t, uint8_t,
                uint16_t, uint32_t, uint64_t, bool, __half>;
-#elif defined(TV_HARDWARE_ACC_CUDA) && CUDA_VERSION >= 11000
+#elif defined(TV_HARDWARE_ACC_CUDA) &&                                   \
+    (CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__))
 using all_tensor_types_t =
     std::tuple<float, double, int8_t, int16_t, int32_t, int64_t, uint8_t,
                uint16_t, uint32_t, uint64_t, bool, __half, __nv_bfloat16>;
@@ -173,7 +175,7 @@ template <typename T>
 struct is_convertible<T, __half> : std::is_floating_point<T> {};
 #endif
 
-#if (CUDA_VERSION >= 11000 && defined(TV_HARDWARE_ACC_CUDA))
+#if ((CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__)) && defined(TV_HARDWARE_ACC_CUDA))
 template <typename T>
 struct is_convertible<T, __nv_bfloat16> : std::is_floating_point<T> {};
 #endif
@@ -625,7 +627,7 @@ template <class Tsrc, class Tdst> struct ConvertTmpType {
   static constexpr bool kSpec = false;
 };
 
-#if (CUDA_VERSION >= 11000 && defined(TV_HARDWARE_ACC_CUDA))
+#if ((CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__)) && defined(TV_HARDWARE_ACC_CUDA))
 template <class T> struct ConvertTmpType<T, __nv_bfloat16> {
   using type = float;
   static constexpr bool kSpec = true;
@@ -2056,7 +2058,8 @@ template <typename Os> Os &operator<<(Os &os, const Tensor &tensor) {
     if (std::is_same<T, float>::value || std::is_same<T, double>::value) {
       ss << std::setprecision(4);
     }
-#if defined(TV_HARDWARE_ACC_CUDA) && CUDA_VERSION < 11000
+#if defined(TV_HARDWARE_ACC_CUDA) && CUDA_VERSION < 11000 && \
+    !defined(__HIP_PLATFORM_AMD__)
     if_constexpr<std::is_same<T, __half>::value>(
         [&](auto _) {
           auto tensorf = tensor.astype(float32);
@@ -2068,7 +2071,8 @@ template <typename Os> Os &operator<<(Os &os, const Tensor &tensor) {
           auto tview = tensor.tview<const T, -1, DefaultPtrTraits, int64_t>();
           os << tview.repr(ss);
         });
-#elif defined(TV_HARDWARE_ACC_CUDA) && CUDA_VERSION >= 11000
+#elif defined(TV_HARDWARE_ACC_CUDA) &&                                   \
+    (CUDA_VERSION >= 11000 || defined(__HIP_PLATFORM_AMD__))
     if_constexpr<std::is_same<T, __half>::value || std::is_same<T, __nv_bfloat16>::value>([&](auto _){
       auto tensorf = tensor.astype(float32);
       auto tview = tensorf.tview<const float, -1, DefaultPtrTraits, int64_t>();

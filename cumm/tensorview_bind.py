@@ -21,7 +21,7 @@ from ccimport import compat
 from pccm.utils import project_is_editable, project_is_installed
 
 from cumm.common import CompileInfo, PyBind11, TensorView, TensorViewCPU, TensorViewCompileLinkFlags, TensorViewHeader, TensorViewImplFlags, get_cuda_lib_link_name_linux, get_cuda_version_by_nvcc, TensorViewArrayLinalg, _get_cuda_include_lib
-from cumm.constants import CUMM_CPU_ONLY_BUILD, PACKAGE_ROOT
+from cumm.constants import CUMM_CPU_ONLY_BUILD, CUMM_HIP_BUILD, PACKAGE_ROOT
 from .constants import CUMM_APPLE_METAL_CPP_ROOT, CUMM_CUDA_VERSION, PACKAGE_NAME
 from cumm.conv.nvrtc_code import nvrtc_conv_template
 from cumm.gemm.nvrtc_code import nvrtc_gemm_template
@@ -84,7 +84,13 @@ class TensorViewBind(pccm.Class, pccm.pybind.PybindClassMixin):
             self.add_include("cxxabi.h")
         
 
-        if not CUMM_CPU_ONLY_BUILD and not compat.InMacOS:
+        if CUMM_HIP_BUILD:
+            self.build_meta.add_libraries("hiprtc")
+            if not compat.InWindows:
+                self.build_meta.add_libraries("dl")
+            else:
+                self.build_meta.add_cflags("cl", "/DNOMINMAX")
+        elif not CUMM_CPU_ONLY_BUILD and not compat.InMacOS:
             # cufilt (nv_decode.h) is used to demangle
             # c++ names in ptx.
             nvrtc_lib_name = "nvrtc"

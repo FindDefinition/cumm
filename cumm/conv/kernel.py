@@ -26,7 +26,7 @@ from cumm import tensorview as tv
 from cumm.common import (GemmBasic, GemmBasicKernel, GemmKernelFlags, TensorView,
                          TensorViewKernel, TensorViewNVRTC,
                          TensorViewNVRTCKernel)
-from cumm.constants import CUMM_MAXIMUM_NVRTC_CONV_NDIM
+from cumm.constants import CUMM_HIP_BUILD, CUMM_MAXIMUM_NVRTC_CONV_NDIM
 from cumm.conv import input_iters
 from cumm.conv.algospec import get_algo_spec
 from cumm.conv.bases import (LAYOUT_TYPES, ConvIterAlgo,
@@ -407,8 +407,11 @@ class ConvParams(pccm.ParameterizedClass):
                 #     f"TV_ASSERT_RT_ERR(problem.C % {self.tile_shape[1]} == 0, \"error\");"
                 # )
             else:
+                # the check throws, so keep it out of every device pass
+                # (this constructor is host and device).
+                no_device_guard = " && !defined(__HIP_DEVICE_COMPILE__)" if CUMM_HIP_BUILD else ""
                 code.raw(f"""
-                #if !defined(__CUDACC_RTC__) && !defined(__NVCC__)
+                #if !defined(__CUDACC_RTC__) && !defined(__NVCC__){no_device_guard}
                 TV_ASSERT_INVALID_ARG(gemm_k_iterations % problem.kernel_volume == 0, \"error\");
                 #endif
                 """)
@@ -738,6 +741,7 @@ class ConvKernel(GemmComponentBase):
     def conv_kernel(self):
         code = pccm.cuda.PTXCode()
         # code.add_pre_attr(f"__launch_bounds__({self.num_threads}, 4)")
+        constants.add_hip_launch_bounds(code, self.num_threads)
         if self.is_nvrtc:
             if self.nvrtc_mode != NVRTCMode.ConstantMemory:
                 if self.nvrtc_mode == NVRTCMode.Direct:
@@ -759,8 +763,7 @@ class ConvKernel(GemmComponentBase):
         arch_num = min_arch[0] * 100 + min_arch[1] * 10
         # use __CUDA_ARCH__ macro to reduce binary size
         # TODO this macro can't reduce compile time
-        with code.macro_if_(
-                f"defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= {arch_num})"):
+        with code.macro_if_(constants.kernel_body_guard(arch_num)):
             code.raw(f"""
             constexpr bool kSplitKSerial = {pccm.boolean(self.splitk_serial)};
             extern __shared__ uint8_t SharedStorage[];
