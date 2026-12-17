@@ -289,11 +289,11 @@ public:
     if (device_ == -1) {
       if (pinned_) {
 #if defined(TV_HARDWARE_ACC_CUDA)
-        cudaFreeHost(ptr_);
+        (void)cudaFreeHost(ptr_);
 #endif
       } else if (managed_) {
 #if defined(TV_HARDWARE_ACC_CUDA)
-        cudaFree(ptr_);
+        (void)cudaFree(ptr_);
 #elif defined(TV_HARDWARE_ACC_METAL)
         if (ptr_mtl_ != nullptr) {
           ptr_mtl_->release();
@@ -310,7 +310,7 @@ public:
       }
     } else {
 #if defined(TV_HARDWARE_ACC_CUDA)
-      cudaFree(ptr_);
+      (void)cudaFree(ptr_);
 #endif
 #ifdef TV_HARDWARE_ACC_METAL
       if (ptr_mtl_ != nullptr) {

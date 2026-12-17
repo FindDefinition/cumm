@@ -153,7 +153,7 @@ public:
 
   ~CUDAEventCore() {
     if (event_) {
-      { cudaEventDestroy(event_); }
+      { (void)cudaEventDestroy(event_); }
     }
   }
 

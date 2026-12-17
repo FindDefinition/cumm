@@ -201,7 +201,7 @@ template <char Sep = ' ', class... TArgs> void ssprint(TArgs... args) {
     CUresult __macro_err = EXPR;                                               \
     if (__macro_err != CUresult::CUDA_SUCCESS) {                               \
       const char *errstr;                                                      \
-      cuGetErrorString(__macro_err, &errstr);                                  \
+      (void)cuGetErrorString(__macro_err, &errstr);                            \
       std::stringstream __macro_s;                                             \
       __macro_s << __func__ << " " << __FILE__ << ":" << __LINE__ << "\n";     \
       __macro_s << "cuda failed with error " << __macro_err;                   \

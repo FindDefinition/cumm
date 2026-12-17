@@ -541,10 +541,10 @@ public:
   ~NVRTCModule() {
 #if defined(TV_HARDWARE_ACC_CUDA)
     if (module_ != nullptr) {
-      wrapper_.cuDrvModuleUnload(module_);
+      (void)wrapper_.cuDrvModuleUnload(module_);
     }
     if (linkState_ != nullptr) {
-      wrapper_.cuDrvLinkDestroy(linkState_);
+      (void)wrapper_.cuDrvLinkDestroy(linkState_);
     }
 
 #endif
