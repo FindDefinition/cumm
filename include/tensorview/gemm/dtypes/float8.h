@@ -1137,22 +1137,22 @@ struct numeric_limits<tv::float_e5m2_t>  :
 //
 
 TV_HOST_DEVICE_INLINE
-tv::float_e4m3_t operator "" _fe4m3(long double x) {
+tv::float_e4m3_t operator""_fe4m3(long double x) {
   return tv::float_e4m3_t(float(x));
 }
 
 TV_HOST_DEVICE_INLINE
-tv::float_e4m3_t operator "" _fe4m3(unsigned long long int x) {
+tv::float_e4m3_t operator""_fe4m3(unsigned long long int x) {
   return tv::float_e4m3_t(int(x));
 }
 
 TV_HOST_DEVICE_INLINE
-tv::float_e5m2_t operator "" _fe5m2(long double x) {
+tv::float_e5m2_t operator""_fe5m2(long double x) {
   return tv::float_e5m2_t(float(x));
 }
 
 TV_HOST_DEVICE_INLINE
-tv::float_e5m2_t operator "" _fe5m2(unsigned long long int x) {
+tv::float_e5m2_t operator""_fe5m2(unsigned long long int x) {
   return tv::float_e5m2_t(int(x));
 }
 
