@@ -357,3 +357,93 @@ def test_float_to_int8(lib):
         np.clip(np.trunc(half), -128, 127),
     ], axis=1).astype(np.int8)
     np.testing.assert_array_equal(res, expected)
+
+
+_HD_INT8_KERNELS = r"""
+namespace tvtest {
+namespace {
+
+// called from host and device code, as an int8 epilogue with an f16
+// compute type is
+TV_HOST_DEVICE_INLINE void half_to_int8(int8_t *out, float v) {
+  using namespace tv::gemm;
+  tv::half_t h(v);
+  out[0] = NumericConverter<int8_t, tv::half_t, FloatRoundStyle::round_to_nearest>::convert(h);
+  out[1] = NumericConverter<int8_t, tv::half_t, FloatRoundStyle::round_toward_zero>::convert(h);
+}
+
+__global__ void half_to_int8_kernel(int8_t *out, const float *in, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    half_to_int8(out + i * 2, in[i]);
+  }
+}
+
+} // namespace
+} // namespace tvtest
+"""
+
+
+class TvInt8HostDeviceTest(pccm.Class):
+    def __init__(self):
+        super().__init__()
+        from cumm.common import TensorView
+        self.add_dependency(TensorView)
+
+    @pccm.pybind.mark
+    @pccm.cuda.static_function
+    def half_to_int8(self):
+        code = pccm.code()
+        code.add_dependency(_KernelIncludes)
+        code.code_after_include = _HD_INT8_KERNELS
+        code.arg("out_dev, out_host, inp", "tv::Tensor")
+        code.raw(f"""
+        int n = inp.dim(0);
+        tv::cuda::Launch launcher(n);
+        launcher(tvtest::half_to_int8_kernel, out_dev.data_ptr<int8_t>(),
+                 inp.data_ptr<const float>(), n);
+        TV_CHECK_CUDA_ERR_V2("half_to_int8");
+        auto inp_cpu = inp.cpu();
+        for (int i = 0; i < n; ++i) {{
+            tvtest::half_to_int8(out_host.data_ptr<int8_t>() + i * 2,
+                                 inp_cpu.data_ptr<const float>()[i]);
+        }}
+        """)
+        return code
+
+
+def test_half_to_int8_host_and_device():
+    """int8 from f16 through a host and device function, in both passes:
+    round to nearest even or toward zero, saturating, NaN gives 0 (CUDA's
+    cvt.{rni,rzi}.sat.s8.f32 of the value as float)."""
+    from cumm import tensorview as tv
+    from cumm.common import get_hip_build_kwargs
+    cu = TvInt8HostDeviceTest()
+    cu.namespace = "tvtest_hd"
+    mod = pccm.builder.build_pybind([cu],
+                                    _BUILD_ROOT / "tvtest_hd",
+                                    build_dir=_BUILD_ROOT / "build_hd",
+                                    pybind_file_suffix=".cc",
+                                    verbose=False,
+                                    disable_anno=True,
+                                    std="c++17",
+                                    **get_hip_build_kwargs())
+    lib = mod.tvtest_hd.TvInt8HostDeviceTest
+    vals = np.array([
+        np.nan, -np.nan, np.inf, -np.inf, 0.0, -0.0, 0.5, 1.5, 2.5, 3.5,
+        -0.5, -1.5, -2.5, 1.4, -1.6, 0.25, -0.75, 126.5, 127.0, 127.25,
+        127.5, 128.0, 300.0, 65504.0, -127.5, -128.0, -128.5, -129.0,
+        -300.0, -65504.0, 6e-8, -6e-8
+    ], np.float32)
+    inp = tv.from_numpy(vals).cuda()
+    out_dev = tv.zeros([len(vals), 2], tv.int8, 0)
+    out_host = tv.zeros([len(vals), 2], tv.int8, -1)
+    lib.half_to_int8(out_dev, out_host, inp)
+    half = vals.astype(np.float16).astype(np.float32)
+    half = np.nan_to_num(half, nan=0.0, posinf=1e30, neginf=-1e30)
+    expected = np.stack([
+        np.clip(np.rint(half), -128, 127),
+        np.clip(np.trunc(half), -128, 127),
+    ], axis=1).astype(np.int8)
+    np.testing.assert_array_equal(out_dev.cpu().numpy(), expected)
+    np.testing.assert_array_equal(out_host.numpy(), expected)

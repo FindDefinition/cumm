@@ -393,9 +393,11 @@ struct NumericConverter<int8_t, float, FloatRoundStyle::round_toward_zero> {
   }
 };
 
-// Host-pass f16 to int8 conversions, with the results of the device pass
-// and of cvt.{rni,rzi}.sat.s8.f32: NaN gives 0, values saturate to
-// [-128, 127], ties round to even.
+// HIP's host pass instantiates these through the int8 epilogue with an f16
+// compute type; on CUDA they serve host code such as the converter test
+// (nvcc's host pass does not instantiate the device-only epilogue). Same
+// results as the device pass and as CUDA's cvt.{rni,rzi}.sat.s8.f32: NaN
+// gives 0, ties round to even.
 template <FloatRoundStyle Round>
 struct HostFloatToInt8Saturate {
   static int8_t convert(float s) {

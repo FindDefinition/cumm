@@ -507,28 +507,37 @@ def test_sparse_conv_nvrtc(mode_name):
         _check(desp, from_tv(o_tv, do).astype(np.float64), c * kv, ref)
 
 
-def test_int8_inference_conv():
+@pytest.mark.parametrize("comp", ["f32", "f16"])
+def test_int8_inference_conv(comp):
     """int8 forward conv with the per-channel scale and bias epilogue: the
     results round to nearest even and saturate. The scalar epilogue clamps
     with fmaxf/fminf before converting, so a NaN scale gives -128, as on
-    CUDA."""
+    CUDA. With the f16 epilogue the inputs keep every product, and every
+    sum that doesn't saturate, exact in f16."""
     from cumm import tensorview as tv
     from cumm.conv.bases import NHWC, ConvIterAlgo
     from cumm.conv.main import ConvFwd, gen_gemm_params
     from cumm.gemm.algospec.core import GemmAlgo
     params = gen_gemm_params(ConvFwd, (64, 64, 32), (32, 32, 32), 2,
-                             ConvIterAlgo.Optimized, 2, "s8,s8,s8,s32,f32",
+                             ConvIterAlgo.Optimized, 2, f"s8,s8,s8,s32,{comp}",
                              NHWC, NHWC, NHWC, GemmAlgo.SimtDP4A, None,
                              int8_inference=True)
-    lib = build_conv_module(params, "conv_int8")
+    lib = build_conv_module(params, f"conv_int8_{comp}")
     rng = np.random.default_rng(0)
     n, spatial, c, k, ksize = 1, [9, 11], 32, 64, [3, 3]
-    x = rng.integers(-8, 9, size=[n, *spatial, c]).astype(np.int8)
-    w = rng.integers(-8, 9, size=[k, *ksize, c]).astype(np.int8)
+    high = 9 if comp == "f32" else 3
+    x = rng.integers(-high + 1, high, size=[n, *spatial, c]).astype(np.int8)
+    w = rng.integers(-high + 1, high, size=[k, *ksize, c]).astype(np.int8)
     # exact in fp32, so the rounding of the reference is the kernel's
     scale = rng.choice([0.0625, 0.125, 0.25, 0.5], size=[k]).astype(np.float32)
-    scale[5] = np.nan
-    bias = (rng.integers(-80, 81, size=[k]) * 0.25).astype(np.float32)
+    if comp == "f32":
+        scale[5] = np.nan
+    # wider for f16 so that some outputs saturate; above 128 the f16 sum
+    # rounds, but those outputs saturate either way
+    bias_high = 81 if comp == "f32" else 601
+    bias = (rng.integers(-bias_high + 1, bias_high, size=[k]) *
+            0.25).astype(np.float32)
+    npcomp = np.float32 if comp == "f32" else np.float16
     xp = np.pad(x.astype(np.int64), [(0, 0), (1, 1), (1, 1), (0, 0)])
     acc = np.zeros([n, *spatial, k], np.int64)
     for kidx in np.ndindex(*ksize):
@@ -546,8 +555,8 @@ def test_int8_inference_conv():
         p.padding, p.stride, p.dilation = [1, 1], [1, 1], [1, 1]
         p.input, p.weight, p.output = tv.from_numpy(x).cuda(), tv.from_numpy(
             w).cuda(), out
-        p.bias = tv.from_numpy(bias).cuda()
-        p.scale = tv.from_numpy(scale).cuda()
+        p.bias = tv.from_numpy(bias.astype(npcomp)).cuda()
+        p.scale = tv.from_numpy(scale.astype(npcomp)).cuda()
         p.alpha = 1.0
         p.beta = 0.0
         p.split_k_slices = 1
